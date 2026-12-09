@@ -91,10 +91,12 @@ rustup target add aarch64-linux-android armv7-linux-androideabi
 cargo test                  # the link, the parsers and the settings, on the computer
 ```
 
-GitHub Actions (`.github/workflows/build.yml`) runs the format check, clippy and the tests, and builds the APK for
-each push and pull request (download it from the run, under Artifacts). A tag `v*` also makes a release with the
-APK. To sign all builds with the same key, so that each one installs as an update, set the repository secrets
-`KEYSTORE_BASE64` (`base64 -w0 release.keystore`), `KEYSTORE_PASSWORD`, `KEY_ALIAS` and optionally `KEY_PASSWORD`.
+Releases: write the section of the version in `CHANGELOG.md` and set the version in `Cargo.toml`, then push a tag
+`v` + version (for example `git tag v0.1.0 && git push origin v0.1.0`), or make a new release with that tag on
+GitHub. GitHub Actions (`.github/workflows/build.yml`) then checks the code, builds the APK and attaches it to the
+release. The workflow runs only for release tags. To sign all releases with the same key, so that each one installs
+as an update, set the repository secrets `KEYSTORE_BASE64` (`base64 -w0 release.keystore`), `KEYSTORE_PASSWORD`,
+`KEY_ALIAS` and optionally `KEY_PASSWORD`.
 
 `build.sh` finds the SDK in `~/Android/Sdk` and the JDK in `~/.local/opt/jdk-17*`. `ANDROID_HOME`,
 `ANDROID_NDK_HOME` and `JAVA_HOME` select others. It signs with `~/.android/debug.keystore`;
