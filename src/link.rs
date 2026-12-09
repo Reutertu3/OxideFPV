@@ -1,0 +1,328 @@
+//! The receive threads: the USB adapter (WFB-ng) and the UDP ports (a camera on the Wi-Fi network of the phone).
+//!
+//! Each thread owns its RTP depacketizer and gives the access units to the [`VideoSink`]. The telemetry goes to the
+//! MAVLink parser of the OSD.
+
+use std::net::UdpSocket;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::app::{Adapter, Shared, VideoSink};
+use crate::mavlink;
+use crate::rtl8812au::Receiver;
+use crate::rtp::Depacketizer;
+use crate::settings::untune;
+use crate::wfb::{Aggregator, OPENIPC_CHANNEL, OPENIPC_TELEMETRY, Stats};
+
+const POLL: Duration = Duration::from_millis(100);
+
+/// A running receive thread. Drop stops it and waits for it.
+pub struct Worker {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    fn spawn(name: &str, f: impl FnOnce(&AtomicBool) + Send + 'static) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                raise_priority();
+                f(&flag);
+            })
+            .map_err(|e| log::error!("thread {e}"))
+            .ok();
+        Self { stop, thread }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// The receive threads run above the normal priority: a late packet is a late picture.
+fn raise_priority() {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    // SAFETY: setpriority on the calling thread (who 0) has no memory effects.
+    unsafe {
+        // -10 is THREAD_PRIORITY_URGENT_DISPLAY of Android, which apps may use.
+        libc::setpriority(libc::PRIO_PROCESS, 0, -10);
+    }
+}
+
+/// Starts the receiver on an adapter. `device` comes from the file descriptor that Android gives.
+pub fn start_adapter(shared: Arc<Shared>, device: nusb::Device, name: String, sink: Arc<dyn VideoSink>) -> Worker {
+    Worker::spawn("wfb-rx", move |stop| {
+        while !stop.load(Ordering::Relaxed) {
+            shared.update(|s| s.adapter = Adapter::Starting(name.clone()));
+            let result = run_adapter(&shared, &device, &name, sink.as_ref(), stop);
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Err(e) = result {
+                log::error!("adapter: {e}");
+                shared.update(|s| {
+                    s.adapter = Adapter::Failed(e);
+                    s.link_message = None;
+                });
+            }
+            // A short USB problem: open again. A disconnect stops this worker from Java.
+            for _ in 0..20 {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    })
+}
+
+fn run_adapter(
+    shared: &Shared,
+    device: &nusb::Device,
+    name: &str,
+    sink: &dyn VideoSink,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let mut tuning = shared.tuning.load(Ordering::Relaxed);
+    let (channel, wide) = untune(tuning);
+    let mut adapter = Receiver::open(device, channel, wide)?;
+    shared.update(|s| {
+        s.adapter = Adapter::Running(name.into());
+        s.wfb = Stats::default();
+    });
+
+    let mut key_generation = u64::MAX;
+    let mut video = None;
+    let mut telemetry = None;
+    let mut depacketizer = Depacketizer::default();
+    let mut mavlink = mavlink::Parser::default();
+    let mut telemetry_other = false;
+
+    let mut window = Window::default();
+    let mut last_stats = Stats::default();
+    let mut report = Instant::now();
+    let mut told_session = false;
+
+    while !stop.load(Ordering::Relaxed) {
+        let generation = shared.key_generation.load(Ordering::Relaxed);
+        if generation != key_generation {
+            key_generation = generation;
+            let key = shared.key();
+            video = Aggregator::new(&key, OPENIPC_CHANNEL);
+            telemetry = Aggregator::new(&key, OPENIPC_TELEMETRY);
+            last_stats = Stats::default();
+        }
+        let (Some(video), Some(telemetry)) = (video.as_mut(), telemetry.as_mut()) else {
+            return Err("The key is not a gs.key of wfb-ng.".into());
+        };
+        let now_tuning = shared.tuning.load(Ordering::Relaxed);
+        if now_tuning != tuning {
+            tuning = now_tuning;
+            let (channel, wide) = untune(tuning);
+            adapter.set_channel(channel, wide)?;
+            log::info!("tuned to channel {channel}{}", if wide { " HT40+" } else { "" });
+        }
+
+        adapter.poll(POLL, &mut |frame, signal| {
+            let channel_id = frame.get(12..16);
+            if let Some(s) = signal
+                && frame.get(12..15) == Some(&OPENIPC_CHANNEL.to_be_bytes()[..3])
+            {
+                window.signal_sum += i64::from(s);
+                window.signal_count += 1;
+            }
+            if channel_id == Some(&OPENIPC_TELEMETRY.to_be_bytes()) {
+                telemetry.push(frame, &mut |packet| {
+                    if matches!(packet.first(), Some(0xfd | 0xfe)) {
+                        shared_telemetry(shared, &mut mavlink, packet);
+                    } else {
+                        telemetry_other = true;
+                    }
+                });
+            } else {
+                video.push(frame, &mut |rtp| {
+                    window.packets += 1;
+                    window.bytes += rtp.len() as u64;
+                    if let Some((codec, unit)) = depacketizer.push(rtp) {
+                        sink.push(codec, unit, Instant::now());
+                    }
+                });
+            }
+        })?;
+
+        if report.elapsed() >= Duration::from_secs(1) {
+            let elapsed = report.elapsed().as_secs_f32();
+            report = Instant::now();
+            let mut stats = video.stats;
+            stats.signal = (window.signal_count > 0).then(|| (window.signal_sum / window.signal_count) as i8);
+            stats.telemetry_frames = telemetry.stats.frames;
+            let lost = stats.lost - last_stats.lost;
+            let recovered = stats.recovered - last_stats.recovered;
+            let message = if video.has_session() {
+                None
+            } else if stats.bad_sessions > 0 {
+                Some("The key does not open the session of the camera. Load the gs.key that pairs with the drone.key of the camera.".to_owned())
+            } else if stats.frames > 0 {
+                Some("OpenIPC frames received. Waiting for the session key.".to_owned())
+            } else {
+                let (channel, wide) = untune(tuning);
+                Some(format!(
+                    "No OpenIPC frames on channel {channel}{}. Is the camera on and on this channel?",
+                    if wide { " (40 MHz)" } else { "" }
+                ))
+            };
+            if video.has_session() != told_session {
+                told_session = video.has_session();
+                log::info!("session {}", if told_session { "open" } else { "closed" });
+            }
+            shared.update(|s| {
+                s.wfb = stats;
+                s.link_message = message;
+                s.mbps = window.bytes as f32 * 8.0 / 1e6 / elapsed;
+                s.recovered = recovered;
+                s.loss = if lost + window.packets > 0 {
+                    lost as f32 / (lost + window.packets) as f32
+                } else {
+                    0.0
+                };
+                s.telemetry_not_mavlink = telemetry_other && s.telemetry.packets == 0;
+            });
+            last_stats = stats;
+            window = Window::default();
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Window {
+    packets: u64,
+    bytes: u64,
+    signal_sum: i64,
+    signal_count: i64,
+}
+
+fn shared_telemetry(shared: &Shared, parser: &mut mavlink::Parser, data: &[u8]) {
+    let mut changed = false;
+    let mut status = shared.status();
+    parser.push(data, &mut |frame| {
+        status.telemetry.apply(frame);
+        changed = true;
+    });
+    drop(status);
+    if changed {
+        shared.wake();
+    }
+}
+
+/// Receives RTP on a UDP port: a camera that sends to the phone on a Wi-Fi network, or a wfb-ng ground station
+/// that forwards to it.
+pub fn start_udp_video(shared: Arc<Shared>, port: u16, sink: Arc<dyn VideoSink>) -> Worker {
+    Worker::spawn("udp-video", move |stop| {
+        let Some(socket) = bind(port) else { return };
+        let mut buf = vec![0; 65536];
+        let mut depacketizer = Depacketizer::default();
+        let (mut bytes, mut report) = (0u64, Instant::now());
+        let mut from = None;
+        let mut last_packet = Instant::now();
+        while !stop.load(Ordering::Relaxed) {
+            match socket.recv_from(&mut buf) {
+                Ok((n, addr)) => {
+                    // One sender at a time: the RTP of two senders together is no picture. Another sender takes
+                    // over when the current one is silent for a second.
+                    if from.is_some_and(|f| f != addr) && last_packet.elapsed() < Duration::from_secs(1) {
+                        continue;
+                    }
+                    last_packet = Instant::now();
+                    bytes += n as u64;
+                    if from != Some(addr) {
+                        from = Some(addr);
+                        depacketizer = Depacketizer::default();
+                        log::info!("UDP video from {addr}");
+                    }
+                    if let Some((codec, unit)) = depacketizer.push(&buf[..n]) {
+                        sink.push(codec, unit, Instant::now());
+                    }
+                }
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                Err(e) => {
+                    log::warn!("UDP {port}: {e}");
+                    std::thread::sleep(POLL);
+                }
+            }
+            if bytes > 0 && report.elapsed() >= Duration::from_secs(1) {
+                let mbps = bytes as f32 * 8.0 / 1e6 / report.elapsed().as_secs_f32();
+                report = Instant::now();
+                bytes = 0;
+                shared.update(|s| {
+                    s.udp_from = from.map(|a| a.to_string());
+                    s.udp_last = Some(Instant::now());
+                    // The adapter has its own rate; without it the UDP rate is the one shown.
+                    if !matches!(s.adapter, Adapter::Running(_)) {
+                        s.mbps = mbps;
+                    }
+                });
+            }
+        }
+    })
+}
+
+/// MAVLink on UDP 14550, for the UDP video case.
+pub fn start_udp_telemetry(shared: Arc<Shared>, port: u16) -> Worker {
+    Worker::spawn("udp-mavlink", move |stop| {
+        let Some(socket) = bind(port) else { return };
+        let mut buf = vec![0; 4096];
+        let mut parser = mavlink::Parser::default();
+        while !stop.load(Ordering::Relaxed) {
+            if let Ok(n) = socket.recv(&mut buf) {
+                shared_telemetry(&shared, &mut parser, &buf[..n]);
+            }
+        }
+    })
+}
+
+fn bind(port: u16) -> Option<UdpSocket> {
+    let socket = UdpSocket::bind(("0.0.0.0", port))
+        .map_err(|e| log::warn!("UDP port {port}: {e}"))
+        .ok()?;
+    socket.set_read_timeout(Some(POLL)).ok()?;
+    Some(socket)
+}
+
+/// The IPv4 addresses of the phone (without loopback), for the UDP hint.
+pub fn local_addresses() -> Vec<String> {
+    let mut out = Vec::new();
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    // SAFETY: getifaddrs gives a list that stays valid until freeifaddrs; each address is read according to its
+    // family.
+    unsafe {
+        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut list) != 0 {
+            return out;
+        }
+        let mut at = list;
+        while !at.is_null() {
+            let a = (*at).ifa_addr;
+            if !a.is_null() && i32::from((*a).sa_family) == libc::AF_INET {
+                let sin = &*(a as *const libc::sockaddr_in);
+                let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                if !ip.is_loopback() {
+                    out.push(ip.to_string());
+                }
+            }
+            at = (*at).ifa_next;
+        }
+        libc::freeifaddrs(list);
+    }
+    out
+}

@@ -1,0 +1,56 @@
+# DESIGN.md — OxideFPV
+
+OxideFPV uses the design of OxideGroundControl (OGC). Its `DESIGN.md` is the source of the palette, the type scale,
+the radii and the rules. This file gives only the changes for a phone in landscape and for an interface over
+video. The tokens are in `src/ui/theme.rs`.
+
+The text follows ASD-STE100 (Simplified Technical English).
+
+## Direction
+
+- The video fills the screen. The interface floats above it on a transparent surface.
+- Concept, palette, fonts (B612), radii and the three themes (dark, bright, glass) are the same as in OGC.
+- The default theme is glass: it lets the video show through the bar.
+- No idle movement. The only continuous movement is real data (horizon, values).
+
+## Changes for touch
+
+| Token | OGC | OxideFPV | Reason |
+| --- | --- | --- | --- |
+| `CONTROL_HEIGHT` | 28 | 40 | A finger needs 40 to 48 points. With the item spacing, a control has 44. |
+| `ICON_BUTTON` | 24 | 40 | Same. The symbol is 16 × 16 in 2 pt lines. |
+| `button_padding` | 12 × 4 | 16 × 8 | |
+| `icon_width` (check box) | egui default | 22 | |
+| Text selection | on | off | A long press must not select a label. |
+
+New tokens:
+
+| Token | Value | Usage |
+| --- | --- | --- |
+| `SETTINGS_WIDTH` | 560 | The settings panel, centred below the bar. Its content scrolls. |
+| `LABEL_COLUMN` | 140 | The label keyline of the settings rows. |
+| `OSD_TEXT` | 16 | OSD values. |
+| `OSD_BIG` | 20, bold | Flight mode and arm state. |
+
+## Layout
+
+- **Top bar**, `BAR_HEIGHT` 48, across the full width (also below a display cutout). The content keeps out of the
+  cutout. Left: state annunciator (VIDEO, LINK, NO SIGNAL, NO ADAPTER, …) and REC with the time. Right: Settings
+  (menu symbol) and Record. Between them: the link and video readouts (caption above value), as many as the
+  width takes, in this order: Signal, Loss, Rate, Video, Decode, FEC, Channel.
+- The bar hides 5 s after the last touch while video plays. A tap on the video shows or hides it. It stays while
+  there is no video or the settings are open.
+- **Mini values**: when the bar is hidden, signal, loss, rate, latency and REC show as OSD text at the top left.
+- **Waiting card**: centred, maximum 440 wide, when there is no video. Title, cause, the action (USB access), the
+  UDP addresses of the phone, the channel and the key.
+- **OSD**: centre mark and horizon (4 points per degree of pitch, ±30°), mode and arm state centred below the bar,
+  battery at the bottom left, position values at the bottom right, messages at the bottom centre for 10 s.
+
+## Colour on the video
+
+The OSD and the mini values are drawn directly on the video. They use white with a black edge (8 offsets of
+1 point, black at 86 %), as the OSD of the camera does, and the dark-theme values of caution (#F0B24A) and warning
+(#FF7370) in all themes: the background is video, not a theme surface.
+
+Bands, as in OGC: signal good −77 dBm or more, weak to −87 dBm, bad below. Loss good 2 % or less, weak to 10 %,
+bad above. A state never uses colour alone: annunciators have words, messages have ⚠ and a level word.

@@ -1,0 +1,129 @@
+//! The persistent settings: `settings.json` in the files directory of the app.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+/// The 20 MHz channels that an RTL8812AU can receive.
+pub const CHANNELS: &[u8] = &[
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128,
+    132, 136, 140, 144, 149, 153, 157, 161, 165, 169, 173, 177,
+];
+
+/// The look of the interface, as in OxideGroundControl.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Look {
+    #[default]
+    Dark,
+    Bright,
+    Glass,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// The primary 20 MHz channel of the camera.
+    pub channel: u8,
+    /// 40 MHz with the second channel above (HT40+).
+    pub wide: bool,
+    /// Use `gs.key` in the files directory in place of the OpenIPC default key.
+    pub custom_key: bool,
+    pub look: Look,
+    /// The link and video values at the top.
+    pub show_stats: bool,
+    /// The flight values from the MAVLink telemetry.
+    pub show_osd: bool,
+    /// Receive RTP on this UDP port too (a camera on the Wi-Fi network of the phone).
+    pub udp_port: u16,
+    /// Hide the top bar after some seconds without a touch while video plays.
+    pub auto_hide: bool,
+    /// Size of the interface relative to the system density.
+    pub ui_scale: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            channel: 161,
+            wide: false,
+            custom_key: false,
+            look: Look::Glass,
+            show_stats: true,
+            show_osd: true,
+            udp_port: 5600,
+            auto_hide: true,
+            ui_scale: 1.0,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(dir: &Path) -> Self {
+        std::fs::read(dir.join("settings.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
+            .map(Self::sanitized)
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, dir: &Path) {
+        let path = dir.join("settings.json");
+        let tmp = dir.join("settings.json.tmp");
+        let result = serde_json::to_vec_pretty(self)
+            .map_err(std::io::Error::other)
+            .and_then(|json| std::fs::write(&tmp, json))
+            .and_then(|()| std::fs::rename(&tmp, &path));
+        if let Err(e) = result {
+            log::warn!("settings not saved: {e}");
+        }
+    }
+
+    fn sanitized(mut self) -> Self {
+        if !CHANNELS.contains(&self.channel) {
+            self.channel = Self::default().channel;
+        }
+        self.ui_scale = self.ui_scale.clamp(0.75, 1.5);
+        self
+    }
+
+    /// The radio tuning as one value, so the link thread can see a change with one atomic load.
+    pub fn tuning(&self) -> u16 {
+        u16::from(self.channel) | (u16::from(self.wide) << 8)
+    }
+}
+
+pub fn untune(v: u16) -> (u8, bool) {
+    (v as u8, v & 0x100 != 0)
+}
+
+pub fn frequency_mhz(channel: u8) -> u32 {
+    match channel {
+        14 => 2484,
+        1..=13 => 2407 + 5 * u32::from(channel),
+        _ => 5000 + 5 * u32::from(channel),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_fields_and_bad_values_fall_back() {
+        let s: Settings = serde_json::from_str(r#"{"channel": 99, "wide": true, "future": 1}"#).unwrap();
+        let s = s.sanitized();
+        assert_eq!((s.channel, s.wide), (161, true));
+    }
+
+    #[test]
+    fn tuning_round_trip() {
+        let s = Settings {
+            channel: 149,
+            wide: true,
+            ..Default::default()
+        };
+        assert_eq!(untune(s.tuning()), (149, true));
+        assert_eq!(frequency_mhz(161), 5805);
+        assert_eq!(frequency_mhz(6), 2437);
+    }
+}
