@@ -79,6 +79,8 @@ pub struct Status {
     pub uplink_sent: u64,
     pub uplink_score: Option<i32>,
     pub uplink_error: Option<String>,
+    /// Key frame requests sent to the camera.
+    pub keyframe_requests: u64,
     /// The last channel survey, or the one that runs.
     pub survey: Option<crate::survey::Survey>,
 }
@@ -111,6 +113,8 @@ pub struct Shared {
     pub tuning: AtomicU16,
     /// Goes up when the key changes: the link makes new aggregators.
     pub key_generation: AtomicU64,
+    /// The decoder or the link needs a key frame: the uplink asks the camera for one.
+    pub keyframe_request: AtomicBool,
     /// The interface asks the link thread for a channel survey.
     pub survey_request: AtomicBool,
     wake: Mutex<Option<Wake>>,
@@ -127,6 +131,7 @@ impl Shared {
             status: Mutex::new(Status::default()),
             key_generation: AtomicU64::new(0),
             survey_request: AtomicBool::new(false),
+            keyframe_request: AtomicBool::new(false),
             wake: Mutex::new(None),
         }
     }
@@ -159,6 +164,11 @@ impl Shared {
         if let Some(wake) = lock(&self.wake).as_ref() {
             wake();
         }
+    }
+
+    /// Asks the camera for a key frame through the uplink (when it is on).
+    pub fn request_keyframe(&self) {
+        self.keyframe_request.store(true, Ordering::Relaxed);
     }
 
     pub fn key_path(&self) -> PathBuf {

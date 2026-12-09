@@ -15,7 +15,9 @@ use crate::rtl8812au::{RATE_MCS0, Receiver, Rx};
 use crate::rtp::Depacketizer;
 use crate::settings::{CHANNELS, untune};
 use crate::survey::{ChannelResult, DWELL_MS, Survey};
-use crate::uplink::{ALINK_PORT, CAMERA_IP, GROUND_IP, INTERVAL_MS, Quality, alink_message, score, tunnel_udp};
+use crate::uplink::{
+    ALINK_PORT, CAMERA_IP, GROUND_IP, INTERVAL_MS, KeyframeRequest, Quality, alink_message, score, tunnel_udp,
+};
 use crate::wfb::{Aggregator, OPENIPC_CHANNEL, OPENIPC_TELEMETRY, OPENIPC_TUNNEL_UP, Stats, Transmitter};
 
 const POLL: Duration = Duration::from_millis(100);
@@ -229,6 +231,10 @@ struct Uplink {
     ip_id: u16,
     sent: u64,
     told_error: bool,
+    keyframe: KeyframeRequest,
+    last_keyframe: Option<Instant>,
+    keyframes: u64,
+    had_session: bool,
 }
 
 impl Default for Uplink {
@@ -242,11 +248,17 @@ impl Default for Uplink {
             ip_id: 0,
             sent: 0,
             told_error: false,
+            keyframe: KeyframeRequest::default(),
+            last_keyframe: None,
+            keyframes: 0,
+            had_session: false,
         }
     }
 }
 
 /// Copies of each uplink message (FEC k = 1, n = 3): two of three may get lost.
+/// A new key frame request at most this often: each key frame is several times the size of another picture.
+const KEYFRAME_INTERVAL: Duration = Duration::from_millis(500);
 const UPLINK_COPIES: usize = 3;
 
 impl Uplink {
@@ -276,6 +288,16 @@ impl Uplink {
         }
         let Some((_, tx)) = &mut self.tx else { return };
 
+        // A key frame when the video starts, when the decoder waits for one, and after lost packets.
+        let start = !self.had_session;
+        self.had_session = true;
+        let wanted = shared.keyframe_request.swap(false, Ordering::Relaxed) || lost > 0 || start;
+        if wanted && self.last_keyframe.is_none_or(|t| t.elapsed() >= KEYFRAME_INTERVAL) {
+            self.keyframe.request();
+            self.last_keyframe = Some(Instant::now());
+            self.keyframes += 1;
+        }
+
         let q = Quality {
             rssi: f32::from(rx.best_dbm()),
             snr: f32::from(rx.snr[0].max(rx.snr[1])),
@@ -286,7 +308,8 @@ impl Uplink {
         let time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let message = alink_message(time, &q, None);
+        let code = self.keyframe.take_code();
+        let message = alink_message(time, &q, code.as_deref());
         self.ip_id = self.ip_id.wrapping_add(1);
         let packet = tunnel_udp(GROUND_IP, CAMERA_IP, ALINK_PORT, ALINK_PORT, self.ip_id, &message);
 
@@ -303,9 +326,10 @@ impl Uplink {
             Ok(()) => {
                 self.sent += 1;
                 self.told_error = false;
-                let (sent, link_score) = (self.sent, score(q.rssi, q.snr));
+                let (sent, link_score, keyframes) = (self.sent, score(q.rssi, q.snr), self.keyframes);
                 shared.update(|s| {
                     s.uplink_sent = sent;
+                    s.keyframe_requests = keyframes;
                     s.uplink_score = Some(link_score);
                     s.uplink_error = None;
                 });

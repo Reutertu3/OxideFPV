@@ -147,6 +147,7 @@ impl Decoder {
 
             let key = is_keyframe(unit.codec, &unit.data);
             if unit.damaged {
+                self.shared.request_keyframe();
                 let freeze = self.shared.settings().freeze_on_loss;
                 self.shared.update(|s| {
                     s.video.damaged += 1;
@@ -160,6 +161,7 @@ impl Decoder {
             }
             if self.resync.load(Ordering::Relaxed) {
                 if !key {
+                    self.shared.request_keyframe();
                     continue;
                 }
                 self.resync.store(false, Ordering::Relaxed);
@@ -180,6 +182,7 @@ impl Decoder {
                         log::info!("waiting for a key frame with parameter sets");
                         waiting_logged = true;
                     }
+                    self.shared.request_keyframe();
                     continue;
                 };
                 let Some(window) = lock(&self.window).clone() else {

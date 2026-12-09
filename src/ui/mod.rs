@@ -443,7 +443,8 @@ fn settings_content(
     ui.checkbox(&mut settings.uplink, "Send the link quality to the camera");
     ui.label(theme::caption(
         "The camera then selects its MCS, bitrate and FEC from the link score (OpenIPC adaptive-link: alink_drone \
-         and the WFB-ng tunnel on the camera). The adapter transmits on the channel of the camera.",
+         and the WFB-ng tunnel on the camera). After lost packets and when the decoder waits for a key frame, the \
+         camera is asked for one at once. The adapter transmits on the channel of the camera.",
     ));
     if settings.uplink {
         row(ui, "Uplink power", |ui| {
@@ -455,7 +456,10 @@ fn settings_content(
         ));
         let text = match (&s.uplink_error, s.uplink_score) {
             (Some(e), _) => RichText::new(format!("⚠ {e}")).color(theme::warning()),
-            (None, Some(score)) => theme::caption(format!("Score {score} · {} messages sent", s.uplink_sent)),
+            (None, Some(score)) => theme::caption(format!(
+                "Score {score} · {} messages sent · {} key frame requests",
+                s.uplink_sent, s.keyframe_requests
+            )),
             (None, None) => theme::caption("Waits for the session of the camera."),
         };
         ui.label(text);

@@ -17,6 +17,8 @@ pub const INTERVAL_MS: u64 = 100;
 /// The link quality ranges of the default `alink_gs.conf`: they map to the scores 1000 and 2000.
 pub const RSSI_RANGE: (f32, f32) = (-80.0, -30.0);
 pub const SNR_RANGE: (f32, f32) = (12.0, 38.0);
+/// A key frame request goes out in this many messages, so that one lost message does not lose it.
+pub const IDR_MESSAGES: u8 = 20;
 
 /// The link score from 1000 to 2000: the mean of the normalised signal and SNR of the stronger antenna.
 pub fn score(rssi: f32, snr: f32) -> i32 {
@@ -107,6 +109,33 @@ fn checksum(data: &[u8], acc: u32) -> u16 {
     !(sum as u16)
 }
 
+/// A key frame request: a new random code in the next [`IDR_MESSAGES`] messages.
+#[derive(Default)]
+pub struct KeyframeRequest {
+    code: Option<String>,
+    left: u8,
+}
+
+impl KeyframeRequest {
+    pub fn request(&mut self) {
+        let mut bytes = [0u8; 4];
+        if getrandom::fill(&mut bytes).is_err() {
+            return;
+        }
+        self.code = Some(bytes.iter().map(|b| char::from(b'a' + b % 26)).collect());
+        self.left = IDR_MESSAGES;
+    }
+
+    /// The code for the next message, if a request is active.
+    pub fn take_code(&mut self) -> Option<String> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        self.code.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +177,15 @@ mod tests {
         pseudo.extend_from_slice(&CAMERA_IP);
         pseudo.extend_from_slice(&[0, 17, 0, 13]);
         assert_eq!(checksum(&ip[20..], sum_words(&pseudo, 0)), 0);
+    }
+
+    #[test]
+    fn keyframe_request_lasts_a_number_of_messages() {
+        let mut k = KeyframeRequest::default();
+        assert_eq!(k.take_code(), None);
+        k.request();
+        let codes: Vec<String> = std::iter::from_fn(|| k.take_code()).collect();
+        assert_eq!(codes.len(), IDR_MESSAGES as usize);
+        assert!(codes.iter().all(|c| c == &codes[0] && c.len() == 4));
     }
 }
