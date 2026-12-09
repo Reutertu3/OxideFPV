@@ -3,7 +3,8 @@
 //! A port of the rtw88 driver of Linux (`rtw88xxa.c`, `rtw8812a.c`, `usb.c`, `mac.c`, `phy.c`, `efuse.c`), used
 //! under the BSD-3-Clause license: see `LICENSE-BSD`. The firmware is `rtw88/rtw8812a_fw.bin` of linux-firmware,
 //! see `assets/LICENCE.rtlwifi_firmware.txt`. The transmit path, power save, IQ calibration and the dynamic gain
-//! of rtw88 are not ported.
+//! of rtw88 are not ported. Transmit: broadcast frames at a fixed rate and one power index for all rates (the
+//! efuse power tables of rtw88 are not ported), for the uplink of the adaptive link.
 //!
 //! From OxideGroundControl (`src/rtl8812au`). On Android the app gets the device from `UsbManager` as a file
 //! descriptor ([`Receiver::open`] takes the `nusb::Device` made from it), so there is no enumeration here.
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use nusb::MaybeFuture;
 use nusb::descriptors::TransferType;
-use nusb::transfer::{Bulk, ControlIn, ControlOut, ControlType, Direction, In, Recipient};
+use nusb::transfer::{Buffer, Bulk, ControlIn, ControlOut, ControlType, Direction, In, Out, Recipient};
 
 #[rustfmt::skip]
 mod tables;
@@ -268,6 +269,8 @@ pub struct Receiver {
     chip: Chip,
     /// The last gain step and the initial gain index (IGI) it set.
     dig: (Instant, u8),
+    tx: Option<nusb::Endpoint<Bulk, Out>>,
+    tx_power: Option<u8>,
 }
 
 impl Receiver {
@@ -290,15 +293,16 @@ impl Receiver {
             }
         };
         let mut bulk_in = None;
-        let mut bulk_out = 0;
+        let mut outs = Vec::new();
         for alt in interface.descriptors().take(1) {
             for ep in alt.endpoints().filter(|e| e.transfer_type() == TransferType::Bulk) {
                 match ep.direction() {
                     Direction::In => bulk_in = bulk_in.or(Some(ep.address())),
-                    Direction::Out => bulk_out += 1,
+                    Direction::Out => outs.push(ep.address()),
                 }
             }
         }
+        let bulk_out = outs.len();
         let bulk_in = bulk_in.ok_or("The adapter has no bulk in endpoint.")?;
         let speed = device.speed();
         let mut chip = Chip {
@@ -321,10 +325,16 @@ impl Receiver {
             chip.efuse.rfe_option,
             if wide { " HT40+" } else { "" }
         );
+        // The management queue goes to the endpoint of its DMA mapping (TXDMA_PQ_MAP in `power_on`, `qsel_to_ep`
+        // of rtw88): high (endpoint 0) with 2 or 3 endpoints, extra (endpoint 3) with 4.
+        let tx_address = outs.get(if bulk_out == 4 { 3 } else { 0 }).copied();
+        let tx = tx_address.and_then(|a| chip.interface.endpoint::<Bulk, Out>(a).ok());
         let mut receiver = Self {
             endpoint,
             chip,
             dig: (Instant::now(), DIG_MIN),
+            tx,
+            tx_power: None,
         };
         while receiver.endpoint.pending() < RX_TRANSFERS {
             let buffer = receiver.endpoint.allocate(RX_BUFFER);
@@ -360,6 +370,64 @@ impl Receiver {
         Ok(count)
     }
 
+    /// Sets the transmit power index of all OFDM, HT and VHT rates of both paths (0 to 63, 0.5 dB steps). The
+    /// value is the same for each rate: the per-rate tables of the efuse are not ported.
+    pub fn set_tx_power(&mut self, index: u8) -> Result<(), String> {
+        let index = index.min(MAX_POWER_INDEX);
+        if self.tx_power == Some(index) {
+            return Ok(());
+        }
+        let word = u32::from_le_bytes([index; 4]);
+        for base in [0x0c20u16, 0x0e20] {
+            // 0x24..0x4c: OFDM 6..54, MCS 0..15, VHT 1SS and 2SS MCS 0..9. CCK (0x20) is not used on 5 GHz.
+            for reg in (base + 4..=base + 0x2c).step_by(4) {
+                self.chip.w32(reg, word)?;
+            }
+        }
+        // `rtw88xxa_tx_power_training`: three steps below the MCS 7 power, at least 2.
+        let mut training = 0;
+        let mut level = i16::from(index);
+        for (i, step) in [10, 8, 6].into_iter().enumerate() {
+            level -= step;
+            training |= (level.max(2) as u32) << (8 * i);
+        }
+        for reg in [0x0c54, 0x0e54] {
+            self.chip.w32m(reg, 0xffffff, training)?;
+        }
+        self.tx_power = Some(index);
+        Ok(())
+    }
+
+    /// Transmits one 802.11 frame (without FCS) as a broadcast at `rate` (a `DESC_RATE` code of rtw88, for example
+    /// [`RATE_MCS0`]), 20 MHz, without retries. Waits at most a moment for a free transfer; the frame is dropped
+    /// when the adapter does not take it.
+    pub fn send(&mut self, frame: &[u8], rate: u8) -> Result<(), String> {
+        let Some(tx) = &mut self.tx else {
+            return Err("The adapter has no bulk out endpoint.".into());
+        };
+        while tx.pending() > 0
+            && let Some(done) = tx.wait_next_complete(Duration::ZERO)
+        {
+            done.status.map_err(|e| format!("The adapter does not transmit: {e}"))?;
+        }
+        if tx.pending() >= 4 {
+            if let Some(done) = tx.wait_next_complete(Duration::from_millis(20)) {
+                done.status.map_err(|e| format!("The adapter does not transmit: {e}"))?;
+            } else {
+                return Ok(());
+            }
+        }
+        let mut data = Vec::with_capacity(TX_DESC + frame.len());
+        data.extend_from_slice(&tx_descriptor(frame.len(), rate));
+        data.extend_from_slice(frame);
+        // A transfer of a multiple of the packet size would need a zero-length packet; uplink frames are short.
+        if data.len() % 512 == 0 {
+            return Ok(());
+        }
+        tx.submit(Buffer::from(data));
+        Ok(())
+    }
+
     /// Tunes to another channel without a new setup.
     pub fn set_channel(&mut self, channel: u8, wide: bool) -> Result<(), String> {
         let center = if wide { channel + 2 } else { channel };
@@ -384,6 +452,34 @@ impl Receiver {
         }
         Ok(())
     }
+}
+
+const TX_DESC: usize = 40;
+const QSEL_MGMT: u32 = 0x12;
+/// `DESC_RATEMCS0` of rtw88: HT MCS 0, BPSK 1/2, the most robust OFDM rate.
+pub const RATE_MCS0: u8 = 0x0c;
+const MAX_POWER_INDEX: u8 = 0x3f;
+
+/// The TX descriptor of rtw88 (`rtw_tx_fill_tx_desc`, 40 bytes for the 8812A) for a broadcast frame on the management
+/// queue at a fixed rate, with the checksum of `fill_txdesc_checksum_common` (XOR of the first 16 half-words).
+fn tx_descriptor(len: usize, rate: u8) -> [u8; TX_DESC] {
+    let mut w = [0u32; 10];
+    // TXPKTSIZE, OFFSET (descriptor size), BMC, LS.
+    w[0] = (len as u32 & 0xffff) | ((TX_DESC as u32) << 16) | (1 << 24) | (1 << 26);
+    w[1] = QSEL_MGMT << 8;
+    // USE_RATE, DISDATAFB: this rate only.
+    w[3] = (1 << 8) | (1 << 10);
+    // DATARATE; the 8812A has `old_datarate_fb_limit`.
+    w[4] = u32::from(rate & 0x7f) | (0x1f << 8);
+    let mut d = [0u8; TX_DESC];
+    for (i, word) in w.iter().enumerate() {
+        d[4 * i..4 * i + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let sum = d[..32]
+        .chunks(2)
+        .fold(0u16, |acc, h| acc ^ u16::from_le_bytes([h[0], h[1]]));
+    d[28..30].copy_from_slice(&sum.to_le_bytes());
+    d
 }
 
 /// The watchdog period of rtw88.
@@ -1187,6 +1283,22 @@ mod tests {
         assert_eq!(map[8..10], [0x11, 0x22]);
         assert_eq!(map[(0x10 << 3) + 2..(0x10 << 3) + 4], [0x33, 0x44]);
         assert_eq!(map[0], 0xff);
+    }
+
+    #[test]
+    fn tx_descriptor_fields_and_checksum() {
+        let d = tx_descriptor(100, RATE_MCS0);
+        let w = |i: usize| u32::from_le_bytes([d[4 * i], d[4 * i + 1], d[4 * i + 2], d[4 * i + 3]]);
+        assert_eq!(w(0) & 0xffff, 100);
+        assert_eq!((w(0) >> 16) & 0xff, 40);
+        assert_eq!(w(0) & (1 << 24 | 1 << 26), 1 << 24 | 1 << 26);
+        assert_eq!((w(1) >> 8) & 0x1f, 0x12);
+        assert_eq!(w(4) & 0x7f, 0x0c);
+        // The XOR of all 16 half-words, checksum included, is 0.
+        let all = d[..32]
+            .chunks(2)
+            .fold(0u16, |a, h| a ^ u16::from_le_bytes([h[0], h[1]]));
+        assert_eq!(all, 0);
     }
 
     #[test]

@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 
 use crate::app::{Adapter, Shared, VideoSink};
 use crate::mavlink;
-use crate::rtl8812au::{Receiver, Rx};
+use crate::rtl8812au::{RATE_MCS0, Receiver, Rx};
 use crate::rtp::Depacketizer;
 use crate::settings::{CHANNELS, untune};
 use crate::survey::{ChannelResult, DWELL_MS, Survey};
-use crate::wfb::{Aggregator, OPENIPC_CHANNEL, OPENIPC_TELEMETRY, Stats};
+use crate::uplink::{ALINK_PORT, CAMERA_IP, GROUND_IP, INTERVAL_MS, Quality, alink_message, score, tunnel_udp};
+use crate::wfb::{Aggregator, OPENIPC_CHANNEL, OPENIPC_TELEMETRY, OPENIPC_TUNNEL_UP, Stats, Transmitter};
 
 const POLL: Duration = Duration::from_millis(100);
 
@@ -110,6 +111,7 @@ fn run_adapter(
     let mut telemetry_other = false;
 
     let mut window = Window::default();
+    let mut uplink = Uplink::default();
     let mut last_stats = Stats::default();
     let mut report = Instant::now();
     let mut told_session = false;
@@ -145,6 +147,7 @@ fn run_adapter(
                 && frame.get(12..15) == Some(&OPENIPC_CHANNEL.to_be_bytes()[..3])
             {
                 window.add(&rx);
+                uplink.window.add(&rx);
             }
             if channel_id == Some(&OPENIPC_TELEMETRY.to_be_bytes()) {
                 telemetry.push(frame, &mut |packet| {
@@ -164,6 +167,10 @@ fn run_adapter(
                 });
             }
         })?;
+
+        if uplink.last_tick.elapsed() >= Duration::from_millis(INTERVAL_MS) {
+            uplink.tick(shared, &mut adapter, video);
+        }
 
         if report.elapsed() >= Duration::from_secs(1) {
             let elapsed = report.elapsed().as_secs_f32();
@@ -212,6 +219,108 @@ fn run_adapter(
 }
 
 /// The values of one second.
+/// The adaptive-link uplink of the adapter thread (`crate::uplink`).
+struct Uplink {
+    tx: Option<(u64, Transmitter)>,
+    last_tick: Instant,
+    last_session: Option<Instant>,
+    window: Window,
+    last_stats: Stats,
+    ip_id: u16,
+    sent: u64,
+    told_error: bool,
+}
+
+impl Default for Uplink {
+    fn default() -> Self {
+        Self {
+            tx: None,
+            last_tick: Instant::now(),
+            last_session: None,
+            window: Window::default(),
+            last_stats: Stats::default(),
+            ip_id: 0,
+            sent: 0,
+            told_error: false,
+        }
+    }
+}
+
+/// Copies of each uplink message (FEC k = 1, n = 3): two of three may get lost.
+const UPLINK_COPIES: usize = 3;
+
+impl Uplink {
+    /// Each [`INTERVAL_MS`]: one message to the camera, when the uplink is on and the link receives the camera.
+    fn tick(&mut self, shared: &Shared, adapter: &mut Receiver, video: &Aggregator) {
+        self.last_tick = Instant::now();
+        let window = std::mem::take(&mut self.window);
+        let stats = video.stats;
+        let (recovered, lost) = (
+            stats.recovered - self.last_stats.recovered.min(stats.recovered),
+            stats.lost - self.last_stats.lost.min(stats.lost),
+        );
+        self.last_stats = stats;
+        let settings = shared.settings();
+        if !settings.uplink {
+            self.tx = None;
+            return;
+        }
+        let (Some(rx), true) = (window.mean(), video.has_session()) else {
+            return;
+        };
+
+        let generation = shared.key_generation.load(Ordering::Relaxed);
+        if self.tx.as_ref().is_none_or(|(g, _)| *g != generation) {
+            self.tx = Transmitter::new(&shared.key(), OPENIPC_TUNNEL_UP, UPLINK_COPIES).map(|t| (generation, t));
+            self.last_session = None;
+        }
+        let Some((_, tx)) = &mut self.tx else { return };
+
+        let q = Quality {
+            rssi: f32::from(rx.best_dbm()),
+            snr: f32::from(rx.snr[0].max(rx.snr[1])),
+            recovered,
+            lost,
+            antennas: 2,
+        };
+        let time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let message = alink_message(time, &q, None);
+        self.ip_id = self.ip_id.wrapping_add(1);
+        let packet = tunnel_udp(GROUND_IP, CAMERA_IP, ALINK_PORT, ALINK_PORT, self.ip_id, &message);
+
+        let mut frames = Vec::new();
+        if self.last_session.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            frames.extend(tx.session_frame());
+            self.last_session = Some(Instant::now());
+        }
+        frames.extend(tx.data_frames(&packet));
+        let result = adapter
+            .set_tx_power(settings.uplink_power)
+            .and_then(|()| frames.iter().try_for_each(|f| adapter.send(f, RATE_MCS0)));
+        match result {
+            Ok(()) => {
+                self.sent += 1;
+                self.told_error = false;
+                let (sent, link_score) = (self.sent, score(q.rssi, q.snr));
+                shared.update(|s| {
+                    s.uplink_sent = sent;
+                    s.uplink_score = Some(link_score);
+                    s.uplink_error = None;
+                });
+            }
+            Err(e) => {
+                if !self.told_error {
+                    log::warn!("uplink: {e}");
+                    self.told_error = true;
+                }
+                shared.update(|s| s.uplink_error = Some(e));
+            }
+        }
+    }
+}
+
 /// Measures each channel (see `crate::survey`). The video stops for the time of the survey.
 fn survey(shared: &Shared, adapter: &mut Receiver, stop: &AtomicBool) -> Result<(), String> {
     log::info!("channel survey");

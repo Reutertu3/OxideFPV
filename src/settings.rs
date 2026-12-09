@@ -41,6 +41,10 @@ pub struct Settings {
     pub ui_scale: f32,
     /// After lost packets, keep the last good picture until the next key frame, in place of showing damaged ones.
     pub freeze_on_loss: bool,
+    /// Send the link quality to the camera (OpenIPC adaptive link). The adapter transmits.
+    pub uplink: bool,
+    /// The transmit power index of the uplink (0.5 dB steps).
+    pub uplink_power: u8,
     pub alarm_sound: bool,
     pub alarm_vibrate: bool,
     /// Low signal alarm below this mean signal of the stronger antenna.
@@ -62,6 +66,8 @@ impl Default for Settings {
             auto_hide: true,
             ui_scale: 1.0,
             freeze_on_loss: false,
+            uplink: false,
+            uplink_power: 30,
             alarm_sound: true,
             alarm_vibrate: true,
             alarm_signal_dbm: -85,
@@ -98,6 +104,7 @@ impl Settings {
         self.ui_scale = self.ui_scale.clamp(0.75, 1.5);
         self.alarm_signal_dbm = self.alarm_signal_dbm.clamp(-100, -60);
         self.alarm_loss_percent = self.alarm_loss_percent.min(50);
+        self.uplink_power = self.uplink_power.clamp(10, 63);
         self
     }
 

@@ -106,6 +106,116 @@ pub struct Stats {
     pub last_other: u32,
 }
 
+/// The radio port of the IP tunnel from the ground to the camera (wfb-ng `gs_tunnel`, stream_tx 0xa0).
+pub const OPENIPC_TUNNEL_UP: u32 = OPENIPC_CHANNEL | 0xa0;
+
+/// The transmit side of WFB-ng (`wfb_tx`) for one channel: a session with a new key, then each payload as one FEC
+/// block of `k` = 1 and `n` fragments (the payload and `n - 1` copies made by the Reed-Solomon code).
+pub struct Transmitter {
+    session_box: SalsaBox,
+    channel: u32,
+    epoch: u64,
+    session_key: [u8; 32],
+    fec: Fec,
+    block: u64,
+}
+
+impl Transmitter {
+    /// `key` is the `gs.key`: the ground secret key and the camera public key, as for the receive side.
+    pub fn new(key: &[u8], channel: u32, n: usize) -> Option<Self> {
+        let secret: [u8; 32] = key.get(..32)?.try_into().ok()?;
+        let public: [u8; 32] = key.get(32..64)?.try_into().ok()?;
+        let mut session_key = [0; 32];
+        getrandom::fill(&mut session_key).ok()?;
+        // The receiver drops sessions of an older epoch: the time makes a new start of the app newer.
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        Some(Self {
+            session_box: SalsaBox::new(&PublicKey::from(public), &SecretKey::from(secret)),
+            channel,
+            epoch,
+            session_key,
+            fec: Fec::new(1, n.clamp(1, 32)),
+            block: 0,
+        })
+    }
+
+    fn header(&self) -> Vec<u8> {
+        let id = self.channel.to_be_bytes();
+        let mut h = Vec::with_capacity(IEEE80211_HEADER + 1500);
+        // Data frame to broadcast; the channel ID in the two MAC addresses after "WB", as wfb-ng.
+        h.extend_from_slice(&[0x08, 0x01, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x57, 0x42]);
+        h.extend_from_slice(&id);
+        h.extend_from_slice(&[0x57, 0x42]);
+        h.extend_from_slice(&id);
+        h.extend_from_slice(&[0, 0]);
+        h
+    }
+
+    /// The session packet as an 802.11 frame. Send it before the first data and then about each second.
+    pub fn session_frame(&self) -> Option<Vec<u8>> {
+        let mut plain = Vec::with_capacity(47);
+        plain.extend_from_slice(&self.epoch.to_be_bytes());
+        plain.extend_from_slice(&self.channel.to_be_bytes());
+        plain.extend_from_slice(&[FEC_VDM_RS, self.fec.k as u8, self.fec.n as u8]);
+        plain.extend_from_slice(&self.session_key);
+        let mut nonce = [0u8; 24];
+        getrandom::fill(&mut nonce).ok()?;
+        let sealed = self
+            .session_box
+            .encrypt(GenericArray::from_slice(&nonce), plain.as_slice())
+            .ok()?;
+        let mut frame = self.header();
+        frame.push(PACKET_SESSION);
+        frame.extend_from_slice(&nonce);
+        frame.extend_from_slice(&sealed);
+        Some(frame)
+    }
+
+    /// The `n` frames of one payload (at most about 1400 bytes).
+    pub fn data_frames(&mut self, payload: &[u8]) -> Vec<Vec<u8>> {
+        let mut plain = Vec::with_capacity(3 + payload.len());
+        plain.push(0);
+        plain.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        plain.extend_from_slice(payload);
+        let fragments = self.fec.encode(&[plain]);
+        let block = self.block;
+        self.block = (self.block + 1) & MAX_BLOCK;
+        fragments
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let mut frame = self.header();
+                let at = frame.len();
+                frame.push(PACKET_DATA);
+                frame.extend_from_slice(&((block << 8) | i as u64).to_be_bytes());
+                let sealed = seal_data(&self.session_key, &frame[at..at + 9], f);
+                frame.extend_from_slice(&sealed);
+                frame
+            })
+            .collect()
+    }
+}
+
+/// `crypto_aead_chacha20poly1305_encrypt` of libsodium, the counterpart of [`open_data`].
+fn seal_data(key: &[u8; 32], header: &[u8], plain: &[u8]) -> Vec<u8> {
+    let mut chacha = ChaCha20Legacy::new(key.into(), header[1..9].into());
+    let mut mac_key = [0; 32];
+    chacha.apply_keystream(&mut mac_key);
+    chacha.seek(64);
+    let mut cipher = plain.to_vec();
+    chacha.apply_keystream(&mut cipher);
+    let mut mac = Vec::with_capacity(header.len() + cipher.len() + 16);
+    mac.extend_from_slice(header);
+    mac.extend_from_slice(&(header.len() as u64).to_le_bytes());
+    mac.extend_from_slice(&cipher);
+    mac.extend_from_slice(&(cipher.len() as u64).to_le_bytes());
+    let tag = Poly1305::new(&mac_key.into()).compute_unpadded(&mac);
+    cipher.extend_from_slice(&tag);
+    cipher
+}
+
 /// Session packets, decryption and FEC of one channel (`Aggregator` of wfb-ng).
 pub struct Aggregator {
     session_box: SalsaBox,
@@ -422,6 +532,24 @@ impl Fec {
         Self { k, n, matrix }
     }
 
+    /// The `n` fragments of a block of `k` data fragments: the data, then the FEC fragments. All FEC fragments have
+    /// the size of the largest data fragment; shorter data fragments count as zero-padded.
+    fn encode(&self, data: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let size = data.iter().map(Vec::len).max().unwrap_or(0);
+        let mut out = data.to_vec();
+        for r in self.k..self.n {
+            let mut parity = vec![0u8; size];
+            for (c, d) in data.iter().enumerate() {
+                let row = &MUL[self.matrix[r * self.k + c] as usize];
+                for (p, &b) in parity.iter_mut().zip(d) {
+                    *p ^= row[b as usize];
+                }
+            }
+            out.push(parity);
+        }
+        out
+    }
+
     /// Fills the missing data fragments (0..k) from any k fragments. Short fragments count as zero-padded.
     fn recover(&self, fragments: &mut [Option<Vec<u8>>]) {
         let k = self.k;
@@ -542,6 +670,41 @@ mod tests {
             agg.push(&f, &mut |_| panic!("no packet expected"));
         }
         assert_eq!(agg.stats.frames, 0);
+    }
+
+    #[test]
+    fn transmitter_round_trip_with_lost_fragments() {
+        let key = include_bytes!("testdata/wfb_key.bin");
+        // The receive side opens what the ground sends with the same key pair (crypto_box is symmetric).
+        let mut tx = Transmitter::new(key, OPENIPC_TUNNEL_UP, 3).unwrap();
+        let mut rx = Aggregator::new(key, OPENIPC_TUNNEL_UP).unwrap();
+        let mut got = Vec::new();
+        rx.push(&tx.session_frame().unwrap(), &mut |p| got.push(p.to_vec()));
+        assert!(rx.has_session());
+        for (i, msg) in [&b"first"[..], b"second message", b"3"].iter().enumerate() {
+            let frames = tx.data_frames(msg);
+            assert_eq!(frames.len(), 3);
+            // Each block loses another fragment; the copies put the payload back.
+            for (j, f) in frames.iter().enumerate() {
+                if j != i {
+                    rx.push(f, &mut |p| got.push(p.to_vec()));
+                }
+            }
+        }
+        assert_eq!(got, vec![b"first".to_vec(), b"second message".to_vec(), b"3".to_vec()]);
+        assert_eq!(rx.stats.recovered, 1);
+    }
+
+    #[test]
+    fn fec_encode_matches_recover() {
+        let fec = Fec::new(4, 6);
+        let data: Vec<Vec<u8>> = (0..4u8).map(|i| (0..10 + i).map(|b| b * 7 + i).collect()).collect();
+        let mut frags: Vec<Option<Vec<u8>>> = fec.encode(&data).into_iter().map(Some).collect();
+        frags[1] = None;
+        frags[2] = None;
+        fec.recover(&mut frags);
+        assert_eq!(frags[1].as_deref().map(|f| &f[..data[1].len()]), Some(&data[1][..]));
+        assert_eq!(frags[2].as_deref().map(|f| &f[..data[2].len()]), Some(&data[2][..]));
     }
 
     #[test]

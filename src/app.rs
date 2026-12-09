@@ -75,6 +75,10 @@ pub struct Status {
     pub key_error: Option<String>,
     /// The thermal status of the phone (`PowerManager.THERMAL_STATUS_*`): 3 severe, 4 critical and above.
     pub thermal: i32,
+    /// Adaptive-link messages sent to the camera, the last link score, and the last transmit error.
+    pub uplink_sent: u64,
+    pub uplink_score: Option<i32>,
+    pub uplink_error: Option<String>,
     /// The last channel survey, or the one that runs.
     pub survey: Option<crate::survey::Survey>,
 }

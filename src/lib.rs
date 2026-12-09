@@ -13,6 +13,7 @@ pub mod rtp;
 pub mod settings;
 pub mod survey;
 pub mod ui;
+pub mod uplink;
 pub mod wfb;
 
 #[cfg(target_os = "android")]

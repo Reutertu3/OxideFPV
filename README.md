@@ -46,6 +46,7 @@ flowchart LR
 | **Link** | RTL8812AU (34 USB IDs of rtw88), channels 1–13 and 36–177, 20 or 40 MHz, live channel change. Default OpenIPC key or your `gs.key`. Signal, loss, FEC recovery and rate each second. |
 | **Video** | H.264 and H.265, hardware decode with the low-latency settings of Android 11 and the vendor keys of Qualcomm and Samsung. On Snapdragon, the Qualcomm decoder is selected by name (the `low_latency` variant first, pictures out in decode order). The bar shows HW or SW. Decode latency is shown. A dropped picture makes the decoder wait for the next key frame, so there are no smeared pictures. |
 | **Channel survey** | Settings, Link: the adapter listens on each channel for 250 ms and ranks them by noise (false alarms) and the traffic of other networks. It also finds the channel on which the camera sends. One push on "Use" selects a channel. The video stops for about 10 s. |
+| **Adaptive link** | Settings, Adaptive link: each 100 ms the link score (signal and SNR of the stronger antenna, 1000 to 2000), the FEC recoveries and the losses go to `alink_drone` on the camera (OpenIPC adaptive-link, UDP 9999 through the WFB-ng tunnel, radio port 0xa0). The camera then selects its MCS, bitrate and FEC. The adapter transmits at MCS 0 with three copies of each message; the power is one index for all rates. |
 | **Antennas and alarms** | Signal and SNR of both antennas of the adapter; the weaker one in amber when it is more than 10 dB below. Alarms for low signal, high loss and video lost: sound (alarm volume), vibration and an annunciator on the video. Limits in Settings, Alarms. |
 | **Lost packets** | Settings, Display: show the damaged pictures until the next key frame (motion with smears), or freeze on the last good picture (FROZEN on the video). The RTP sequence tells which pictures are damaged. |
 | **Robustness** | A foreground service with a wake lock while the adapter is open (link, alarms and recording continue with the screen off). Sustained performance mode (constant clocks over a long flight). A low-latency Wi-Fi lock for UDP video. PHONE HOT / PHONE OVERHEATING from the thermal status of Android. 16 USB transfers of 32 KiB in flight. |
@@ -70,8 +71,9 @@ flowchart LR
 | Item | Note |
 | --- | --- |
 | RTL8812EU, RTL8731BU | The driver operates only the RTL8812AU. OxideFPV tells when another Realtek adapter is connected. |
-| Uplink and adaptive link | The driver only receives: no MAVLink uplink, no adaptive link, no VPN tunnel to the camera. |
-| APFPV mode | Needs the transmit path of the driver. |
+| IP tunnel | Only the adaptive-link messages go up. There is no general IP tunnel to the camera (web interface, SSH). |
+| APFPV mode | The driver can transmit now, but the 802.11 station of APFPV (association, ARP) is not done. |
+| Transmit power tables | The uplink uses one power index for all rates; the per-channel efuse tables of rtw88 are not ported. |
 | Audio | The Opus stream of majestic is not played. |
 | MSP OSD | The telemetry of msposd (MSP) is detected but not shown. |
 | Hardware test | Real adapter and camera. |

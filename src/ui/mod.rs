@@ -439,6 +439,28 @@ fn settings_content(
         });
     }
 
+    theme::section(ui, "Adaptive link");
+    ui.checkbox(&mut settings.uplink, "Send the link quality to the camera");
+    ui.label(theme::caption(
+        "The camera then selects its MCS, bitrate and FEC from the link score (OpenIPC adaptive-link: alink_drone \
+         and the WFB-ng tunnel on the camera). The adapter transmits on the channel of the camera.",
+    ));
+    if settings.uplink {
+        row(ui, "Uplink power", |ui| {
+            ui.add(egui::Slider::new(&mut settings.uplink_power, 10..=63));
+        });
+        ui.label(theme::caption(
+            "Power index in steps of about 0.5 dB, the same for all rates. Higher reaches farther and takes more \
+             current from the phone.",
+        ));
+        let text = match (&s.uplink_error, s.uplink_score) {
+            (Some(e), _) => RichText::new(format!("⚠ {e}")).color(theme::warning()),
+            (None, Some(score)) => theme::caption(format!("Score {score} · {} messages sent", s.uplink_sent)),
+            (None, None) => theme::caption("Waits for the session of the camera."),
+        };
+        ui.label(text);
+    }
+
     theme::section(ui, "Display");
     row(ui, "Theme", |ui| {
         theme::segmented(
@@ -720,6 +742,18 @@ fn readouts(ui: &mut egui::Ui, s: &Status, settings: &Settings) {
             theme::text()
         };
         theme::readout(ui, "Decode", &format!("{:.0} ms{kind}", v.latency_ms), color);
+    }
+    if adapter
+        && settings.uplink
+        && let Some(score) = s.uplink_score
+        && fits(64.0)
+    {
+        let color = if s.uplink_error.is_some() {
+            theme::warning()
+        } else {
+            theme::text()
+        };
+        theme::readout(ui, "Score", &score.to_string(), color);
     }
     if adapter && fits(48.0) {
         theme::readout(ui, "FEC", &s.recovered.to_string(), theme::text());
