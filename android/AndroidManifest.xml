@@ -8,6 +8,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Link alarms. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The link continues with the screen off: foreground service, wake lock, Wi-Fi lock. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- A condition of the connectedDevice service type (Android 14). -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
         android:label="OxideFPV"
@@ -36,5 +42,9 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/device_filter" />
         </activity>
+        <service
+            android:name=".LinkService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
     </application>
 </manifest>

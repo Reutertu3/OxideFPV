@@ -32,6 +32,9 @@ final class Native {
 
     static native void usbClosed();
 
+    /** PowerManager.THERMAL_STATUS_*. */
+    static native void thermal(int status);
+
     /** Returns null when the key is stored, else the reason why not. */
     static native String setKey(byte[] key);
 

@@ -48,6 +48,7 @@ flowchart LR
 | **Channel survey** | Settings, Link: the adapter listens on each channel for 250 ms and ranks them by noise (false alarms) and the traffic of other networks. It also finds the channel on which the camera sends. One push on "Use" selects a channel. The video stops for about 10 s. |
 | **Antennas and alarms** | Signal and SNR of both antennas of the adapter; the weaker one in amber when it is more than 10 dB below. Alarms for low signal, high loss and video lost: sound (alarm volume), vibration and an annunciator on the video. Limits in Settings, Alarms. |
 | **Lost packets** | Settings, Display: show the damaged pictures until the next key frame (motion with smears), or freeze on the last good picture (FROZEN on the video). The RTP sequence tells which pictures are damaged. |
+| **Robustness** | A foreground service with a wake lock while the adapter is open (link, alarms and recording continue with the screen off). Sustained performance mode (constant clocks over a long flight). A low-latency Wi-Fi lock for UDP video. PHONE HOT / PHONE OVERHEATING from the thermal status of Android. 16 USB transfers of 32 KiB in flight. |
 | **OSD** | MAVLink 1 and 2 from ArduPilot and PX4: horizon, mode, armed state, battery, altitude, speed, home distance, GPS, throttle, messages. |
 | **Recording** | The received stream to MP4, without a new encode, in Movies/OxideFPV. |
 | **Interface** | The design of OxideGroundControl (B612 font, dark, bright and glass themes), sized for touch. The bar hides itself during video; a tap shows it. |
@@ -93,6 +94,9 @@ cargo test                  # the link, the parsers and the settings, on the com
 `OXIDEFPV_KEYSTORE` and `OXIDEFPV_KEYSTORE_PASS` select a release key.
 
 ## Use
+
+A Wi-Fi adapter takes much current, mostly when it transmits. If the adapter stops or the phone disconnects it,
+connect it through a powered USB OTG hub.
 
 1. Install the APK. Connect the adapter with a USB-OTG cable. Android asks to open OxideFPV: push OK.
 2. Push the menu button (top right). Set the channel and the width of the camera (OpenIPC default: 161, 20 MHz).

@@ -60,6 +60,8 @@ pub const IDS: &[(u16, u16)] = &[
 
 const TIMEOUT: Duration = Duration::from_millis(500);
 const RX_BUFFER: usize = 32768;
+/// Bulk in transfers in flight: 512 KiB hold about 0.2 s of a 20 Mbit/s link while the phone is busy (rtw88: 8).
+const RX_TRANSFERS: usize = 16;
 const RX_DESC: usize = 24;
 const CUT_C: u32 = 2;
 
@@ -324,7 +326,7 @@ impl Receiver {
             chip,
             dig: (Instant::now(), DIG_MIN),
         };
-        while receiver.endpoint.pending() < 8 {
+        while receiver.endpoint.pending() < RX_TRANSFERS {
             let buffer = receiver.endpoint.allocate(RX_BUFFER);
             receiver.endpoint.submit(buffer);
         }

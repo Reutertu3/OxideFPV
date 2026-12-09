@@ -11,6 +11,7 @@ import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.media.AudioManager;
+import android.net.wifi.WifiManager;
 import android.media.ToneGenerator;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
@@ -19,6 +20,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.MediaStore;
@@ -67,6 +69,8 @@ public final class MainActivity extends Activity {
     private UsbDeviceConnection connection;
     private int videoWidth = 16, videoHeight = 9;
     private ToneGenerator tone;
+    private WifiManager.WifiLock wifiLock;
+    private PowerManager.OnThermalStatusChangedListener thermal;
 
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override
@@ -103,6 +107,12 @@ public final class MainActivity extends Activity {
                     ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                     : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             window.setAttributes(lp);
+        }
+
+        // Constant clock speeds over a long flight, in place of a fast start and throttling later.
+        PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (power != null && power.isSustainedPerformanceModeSupported()) {
+            window.setSustainedPerformanceMode(true);
         }
 
         File movies = getExternalFilesDir(Environment.DIRECTORY_MOVIES);
@@ -174,6 +184,26 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         hideSystemBars();
+        // Video over the Wi-Fi of the phone (UDP): no power save and no scans while the app is in front.
+        if (wifiLock == null) {
+            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi != null) {
+                int mode = Build.VERSION.SDK_INT >= 29
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wifi.createWifiLock(mode, "oxidefpv:udp");
+                wifiLock.setReferenceCounted(false);
+            }
+        }
+        if (wifiLock != null) wifiLock.acquire();
+        if (Build.VERSION.SDK_INT >= 29 && thermal == null) {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            thermal = Native::thermal;
+            pm.addThermalStatusListener(thermal);
+            Native.thermal(pm.getCurrentThermalStatus());
+        }
+        // An adapter that is open needs the service (Android may refuse to start it from the background).
+        if (connection != null) LinkService.start(this);
         Native.activity = new java.lang.ref.WeakReference<>(this);
     }
 
@@ -184,7 +214,17 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        if (wifiLock != null) wifiLock.release();
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 29 && thermal != null) {
+            ((PowerManager) getSystemService(Context.POWER_SERVICE)).removeThermalStatusListener(thermal);
+            thermal = null;
+        }
         unregisterReceiver(usbReceiver);
         if (isFinishing()) closeUsb();
         super.onDestroy();
@@ -306,6 +346,7 @@ public final class MainActivity extends Activity {
         connection = c;
         openDevice = d;
         Native.usbOpened(c.getFileDescriptor(), d.getVendorId(), d.getProductId(), name(d));
+        LinkService.start(this);
     }
 
     private void closeUsb() {
@@ -315,6 +356,7 @@ public final class MainActivity extends Activity {
         connection.close();
         connection = null;
         openDevice = null;
+        LinkService.stop(this);
     }
 
     // Key file.

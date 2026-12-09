@@ -73,6 +73,8 @@ pub struct Status {
     pub recording: Option<Instant>,
     pub last_recording: Option<String>,
     pub key_error: Option<String>,
+    /// The thermal status of the phone (`PowerManager.THERMAL_STATUS_*`): 3 severe, 4 critical and above.
+    pub thermal: i32,
     /// The last channel survey, or the one that runs.
     pub survey: Option<crate::survey::Survey>,
 }

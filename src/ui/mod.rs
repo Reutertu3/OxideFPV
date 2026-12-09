@@ -182,6 +182,9 @@ impl Interface {
                             let t = started.elapsed().as_secs();
                             theme::chip(ui, &format!("REC {:02}:{:02}", t / 60, t % 60), theme::warning());
                         }
+                        if let Some((word, critical)) = thermal(s) {
+                            theme::chip(ui, word, if critical { theme::warning() } else { theme::caution() });
+                        }
                         // Right side first, so the readouts take what is left.
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = theme::SPACE_1;
@@ -245,7 +248,10 @@ impl Interface {
             ),
             Adapter::Failed(e) => (
                 "The adapter stopped",
-                format!("{e} Disconnect the adapter and connect it again."),
+                format!(
+                    "{e} Disconnect the adapter and connect it again. If it stops again, use a powered USB hub: the \
+                     adapter can take more current than the phone gives."
+                ),
             ),
         };
         if now_minus(self.addresses.0) > Duration::from_secs(5) {
@@ -904,6 +910,25 @@ fn mini_stats(p: &Painter, screen: egui::Rect, s: &Status) {
     }
     if s.video.frozen {
         put("FROZEN".into(), theme::DARK.caution);
+    }
+    if let Some((word, critical)) = thermal(s) {
+        put(
+            word.into(),
+            if critical {
+                theme::DARK.warning
+            } else {
+                theme::DARK.caution
+            },
+        );
+    }
+}
+
+/// The phone is hot: Android throttles the processor, and the decoder can fall behind.
+fn thermal(s: &Status) -> Option<(&'static str, bool)> {
+    match s.thermal {
+        3 => Some(("PHONE HOT", false)),
+        4.. => Some(("PHONE OVERHEATING", true)),
+        _ => None,
     }
 }
 

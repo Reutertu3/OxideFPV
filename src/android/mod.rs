@@ -296,6 +296,14 @@ pub extern "system" fn Java_io_github_reutertu3_oxidefpv_Native_usbClosed(_: JNI
     });
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_reutertu3_oxidefpv_Native_thermal(_: JNIEnv, _: JClass, status: jint) {
+    if let Some(g) = global() {
+        log::info!("thermal status {status}");
+        g.shared.update(|s| s.thermal = status);
+    }
+}
+
 /// A key file that the user selected. Returns an error text, or null when it is stored.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_reutertu3_oxidefpv_Native_setKey(
