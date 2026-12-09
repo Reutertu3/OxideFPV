@@ -1,16 +1,20 @@
 //! The interface over the video: the top bar with the link values, the OSD, the settings and the state of the link
 //! when there is no video. It draws on a transparent surface above the video surface.
 
+pub mod layout;
 pub mod theme;
 
 use std::time::{Duration, Instant};
 
-use egui::{Align, Align2, Color32, FontId, Id, LayerId, Layout, Order, Painter, Pos2, RichText, Stroke, pos2, vec2};
+use egui::{
+    Align, Align2, Color32, FontId, Id, LayerId, Layout, Order, Painter, Pos2, Rect, RichText, Stroke, pos2, vec2,
+};
 
 use crate::app::{Action, Adapter, Shared, Status};
 use crate::mavlink::{Severity, Telemetry};
 use crate::rtp::Codec;
-use crate::settings::{CHANNELS, Settings, frequency_mhz};
+use crate::settings::{BarMode, BarPosition, CHANNELS, Settings, frequency_mhz};
+use layout::Edge;
 use theme::{Icon, Look};
 
 /// Without a touch, the bar goes away after this time while video plays.
@@ -27,6 +31,8 @@ pub struct Interface {
     tab: Tab,
     bar_until: Option<Instant>,
     look: Option<Look>,
+    /// The video area that Java has, in pixels.
+    video_area: Option<[i32; 4]>,
     addresses: (Instant, Vec<String>),
 }
 
@@ -38,6 +44,7 @@ impl Default for Interface {
             tab: Tab::default(),
             bar_until: Some(Instant::now() + BAR_TIME),
             look: None,
+            video_area: None,
             addresses: (Instant::now() - Duration::from_secs(60), Vec::new()),
         }
     }
@@ -46,6 +53,8 @@ impl Default for Interface {
 impl Interface {
     /// The back key closes the settings. Returns false when there was nothing to close.
     pub fn back(&mut self) -> bool {
+        // The bar stays for its time after the settings close, as after a touch.
+        self.bar_until = Some(Instant::now() + BAR_TIME);
         std::mem::take(&mut self.settings_open)
     }
 
@@ -65,16 +74,37 @@ impl Interface {
         let status = shared.status().clone();
         let now = Instant::now();
         let playing = status.video.last_frame.is_some_and(|t| now - t < PLAYING);
-        let screen = ctx.content_rect();
+        let (full, safe) = (ctx.viewport_rect(), ctx.content_rect());
+        let auto = settings.bar_mode == BarMode::AutoHide;
+        let bar_visible = !auto || !playing || self.settings_open || self.bar_until.is_some_and(|t| now < t);
+        let aspect = if status.video.width > 0 && status.video.height > 0 {
+            status.video.width as f32 / status.video.height as f32
+        } else {
+            16.0 / 9.0
+        };
+        let scr = layout::layout(
+            full,
+            safe,
+            settings.bar_position,
+            settings.bar_mode,
+            bar_visible,
+            aspect,
+        );
 
-        let bar_visible =
-            !playing || !settings.auto_hide || self.settings_open || self.bar_until.is_some_and(|t| now < t);
+        // The video surface fits into its area (Java places it); in pixels.
+        let ppp = ctx.pixels_per_point();
+        let a = scr.video_area;
+        let area = [a.left(), a.top(), a.right(), a.bottom()].map(|v| (v * ppp).round() as i32);
+        if self.video_area != Some(area) {
+            self.video_area = Some(area);
+            actions.push(Action::VideoArea(area));
+        }
 
-        // A tap on the video shows or hides the bar.
+        // A tap on the video shows or hides a bar that hides itself, and closes the settings.
         let background = egui::Area::new(Id::unique("video_tap"))
             .order(Order::Background)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| ui.allocate_response(screen.size(), egui::Sense::click()))
+            .fixed_pos(full.min)
+            .show(ctx, |ui| ui.allocate_response(full.size(), egui::Sense::click()))
             .inner;
         if background.clicked() {
             self.bar_until = if bar_visible && playing {
@@ -88,32 +118,56 @@ impl Interface {
             }
         }
 
-        let mut top = screen.top() + theme::EDGE;
-        if bar_visible {
-            let bar = self.bar(ctx, &status, &settings, &mut actions);
-            top = bar.bottom() + theme::EDGE;
-            if ctx.input(|i| i.pointer.any_down() && i.pointer.interact_pos().is_some_and(|p| bar.contains(p))) {
-                self.bar_until = Some(now + BAR_TIME);
+        let both = settings.bar_position == BarPosition::Both;
+        for &(edge, rect) in &scr.bars {
+            match edge {
+                Edge::Top => self.top_bar(ctx, rect, &status, &settings, &mut actions),
+                Edge::Left => self.side_bar(
+                    ctx,
+                    rect,
+                    if both { Part::Link } else { Part::All },
+                    &status,
+                    &settings,
+                    &mut actions,
+                ),
+                Edge::Right => self.side_bar(
+                    ctx,
+                    rect,
+                    if both { Part::Video } else { Part::All },
+                    &status,
+                    &settings,
+                    &mut actions,
+                ),
             }
+        }
+        let touched = ctx.input(|i| {
+            i.pointer.any_down()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| scr.bars.iter().any(|(_, r)| r.contains(p)))
+        });
+        if touched {
+            self.bar_until = Some(now + BAR_TIME);
         }
         if let Some(t) = self.bar_until
             && t > now
             && playing
+            && auto
         {
             ctx.request_repaint_after(t - now);
         }
 
         let painter = ctx.layer_painter(LayerId::new(Order::Background, Id::unique("osd")));
         if settings.show_osd {
-            osd(&painter, screen, top, &status.telemetry, now);
+            osd(&painter, scr.osd, scr.picture.center(), &status.telemetry, now);
         }
         if !bar_visible && settings.show_stats {
-            mini_stats(&painter, screen, &status);
+            mini_stats(&painter, scr.osd, &status);
         }
-        messages(&painter, screen, &status.telemetry, now, ctx);
+        messages(&painter, scr.osd, &status.telemetry, now, ctx);
 
         let (active, sound) = self.alarms.check(&status, &settings, now);
-        let mut y = top
+        let mut y = scr.osd.top()
             + if status.telemetry.mode.is_some() && settings.show_osd {
                 30.0
             } else {
@@ -122,7 +176,7 @@ impl Interface {
         for alarm in active {
             let r = osd_text(
                 &painter,
-                pos2(screen.center().x, y),
+                pos2(scr.osd.center().x, y),
                 Align2::CENTER_TOP,
                 &format!("⚠ {}", alarm.word()),
                 theme::bold(theme::OSD_BIG),
@@ -140,8 +194,14 @@ impl Interface {
             ctx.request_repaint_after(d);
         }
 
+        let top = scr
+            .bars
+            .iter()
+            .find(|(e, _)| *e == Edge::Top)
+            .map_or(safe.top(), |(_, r)| r.bottom())
+            + theme::EDGE;
         if !playing && !self.settings_open {
-            self.waiting(ctx, &status, &settings, &mut actions);
+            self.waiting(ctx, scr.video_area.center(), &status, &settings, &mut actions);
         }
         if self.settings_open && self.settings(ctx, shared, &status, &mut settings, top, &mut actions) {
             shared.set_settings(settings);
@@ -153,77 +213,150 @@ impl Interface {
         actions
     }
 
-    /// The bar across the top edge. Returns its rectangle.
-    fn bar(&mut self, ctx: &egui::Context, s: &Status, settings: &Settings, actions: &mut Vec<Action>) -> egui::Rect {
-        let screen = ctx.content_rect();
-        let full = ctx.viewport_rect();
-        egui::Area::new(Id::unique("top_bar"))
-            .order(Order::Middle)
-            .constrain_to(full)
-            .fixed_pos(pos2(full.left(), full.top()))
-            .show(ctx, |ui| {
-                // The fill goes to the screen edges; the content stays inside the safe area.
-                let height = screen.top() - full.top() + theme::BAR_HEIGHT;
-                let rect = egui::Rect::from_min_size(full.min, vec2(full.width(), height));
-                ui.painter().rect_filled(rect, 0.0, theme::surface());
-                ui.painter()
-                    .hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::hairline()));
-                let inner = egui::Rect::from_min_max(
-                    pos2(screen.left() + theme::SPACE_4, screen.top()),
-                    pos2(screen.right() - theme::SPACE_4, rect.bottom()),
-                );
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(inner)
-                        .layout(Layout::left_to_right(Align::Center)),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = theme::SPACE_4;
-                        let (word, color) = state_chip(s);
-                        theme::chip(ui, word, color);
-                        if let Some(started) = s.recording {
-                            let t = started.elapsed().as_secs();
-                            theme::chip(ui, &format!("REC {:02}:{:02}", t / 60, t % 60), theme::warning());
+    /// The bar across the top edge. `rect` goes to the screen edges; the content keeps out of the cutout.
+    fn top_bar(&mut self, ctx: &egui::Context, rect: Rect, s: &Status, settings: &Settings, actions: &mut Vec<Action>) {
+        let safe = ctx.content_rect();
+        bar_area(ctx, "top_bar", rect, |ui| {
+            ui.painter().rect_filled(rect, 0.0, theme::surface());
+            ui.painter()
+                .hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::hairline()));
+            let inner = Rect::from_min_max(
+                pos2(safe.left() + theme::SPACE_4, safe.top()),
+                pos2(safe.right() - theme::SPACE_4, rect.bottom()),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_4;
+                    for (word, color) in chips(s, Part::All) {
+                        theme::chip(ui, &word, color);
+                    }
+                    // Right side first, so the readouts take what is left.
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_1;
+                        self.buttons(ui, s, actions);
+                        ui.add_space(theme::SPACE_3);
+                        if settings.show_stats {
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = theme::SPACE_4;
+                                readouts_across(ui, &items(s, settings, false));
+                            });
                         }
-                        if let Some((word, critical)) = thermal(s) {
-                            theme::chip(ui, word, if critical { theme::warning() } else { theme::caution() });
-                        }
-                        // Right side first, so the readouts take what is left.
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = theme::SPACE_1;
-                            if theme::icon_button(ui, Icon::Menu, "Settings", None).clicked() {
-                                self.settings_open = !self.settings_open;
-                            }
-                            let (icon, name, tint) = if s.recording.is_some() {
-                                (Icon::Stop, "Stop recording", Some(theme::warning()))
-                            } else {
-                                (Icon::Record, "Record", Some(theme::warning()))
-                            };
-                            let playing = s.video.last_frame.is_some_and(|t| t.elapsed() < PLAYING);
-                            if ui
-                                .add_enabled_ui(playing || s.recording.is_some(), |ui| {
-                                    theme::icon_button(ui, icon, name, tint)
-                                })
-                                .inner
-                                .clicked()
-                            {
-                                actions.push(Action::ToggleRecording);
-                            }
-                            ui.add_space(theme::SPACE_3);
-                            if settings.show_stats {
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = theme::SPACE_4;
-                                    readouts(ui, s, settings);
-                                });
-                            }
-                        });
-                    },
-                );
-                rect
-            })
-            .inner
+                    });
+                },
+            );
+        });
     }
 
-    fn waiting(&mut self, ctx: &egui::Context, s: &Status, settings: &Settings, actions: &mut Vec<Action>) {
+    /// A bar along the left or the right edge: the chips at the top, the readouts below them, the buttons at the
+    /// bottom. With bars on both sides, `part` selects the half of the content.
+    fn side_bar(
+        &mut self,
+        ctx: &egui::Context,
+        rect: Rect,
+        part: Part,
+        s: &Status,
+        settings: &Settings,
+        actions: &mut Vec<Action>,
+    ) {
+        let safe = ctx.content_rect();
+        let id = if rect.left() <= safe.left() {
+            "left_bar"
+        } else {
+            "right_bar"
+        };
+        bar_area(ctx, id, rect, |ui| {
+            ui.painter().rect_filled(rect, 0.0, theme::surface());
+            let x = if id == "left_bar" {
+                rect.right() - 0.5
+            } else {
+                rect.left() + 0.5
+            };
+            ui.painter()
+                .vline(x, rect.y_range(), Stroke::new(1.0, theme::hairline()));
+            let inner = Rect::from_min_max(
+                pos2(rect.left().max(safe.left()), safe.top()),
+                pos2(rect.right().min(safe.right()), safe.bottom()),
+            )
+            .shrink2(vec2(theme::SPACE_2, theme::SPACE_3));
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(Layout::top_down(Align::Min)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = theme::SPACE_2;
+                    for (word, color) in chips(s, part) {
+                        theme::chip_fitted(ui, &word, color, inner.width());
+                    }
+                    let buttons = part != Part::Link;
+                    let reserve = if buttons {
+                        theme::ICON_BUTTON + theme::SPACE_2
+                    } else {
+                        0.0
+                    };
+                    if settings.show_stats {
+                        let list: Vec<Item> = items(s, settings, true)
+                            .into_iter()
+                            .filter(|i| part == Part::All || (i.group == Group::Link) == (part == Part::Link))
+                            .collect();
+                        readouts_down(ui, &list, ui.available_height() - reserve);
+                    }
+                    if buttons {
+                        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = theme::SPACE_1;
+                                self.buttons(ui, s, actions);
+                            });
+                        });
+                    }
+                },
+            );
+        });
+    }
+
+    /// Settings and Record (in a right-to-left row: Settings first).
+    fn buttons(&mut self, ui: &mut egui::Ui, s: &Status, actions: &mut Vec<Action>) {
+        let menu = |ui: &mut egui::Ui, this: &mut Self| {
+            if theme::icon_button(ui, Icon::Menu, "Settings", None).clicked() {
+                this.settings_open = !this.settings_open;
+            }
+        };
+        let record = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
+            let (icon, name) = if s.recording.is_some() {
+                (Icon::Stop, "Stop recording")
+            } else {
+                (Icon::Record, "Record")
+            };
+            let playing = s.video.last_frame.is_some_and(|t| t.elapsed() < PLAYING);
+            if ui
+                .add_enabled_ui(playing || s.recording.is_some(), |ui| {
+                    theme::icon_button(ui, icon, name, Some(theme::warning()))
+                })
+                .inner
+                .clicked()
+            {
+                actions.push(Action::ToggleRecording);
+            }
+        };
+        if ui.layout().main_dir() == egui::Direction::RightToLeft {
+            menu(ui, self);
+            record(ui, actions);
+        } else {
+            record(ui, actions);
+            menu(ui, self);
+        }
+    }
+
+    fn waiting(
+        &mut self,
+        ctx: &egui::Context,
+        center: Pos2,
+        s: &Status,
+        settings: &Settings,
+        actions: &mut Vec<Action>,
+    ) {
         let (title, body): (&str, String) = match &s.adapter {
             Adapter::None => (
                 "Connect the Wi-Fi adapter",
@@ -262,7 +395,8 @@ impl Interface {
         ctx.request_repaint_after(Duration::from_secs(5));
         egui::Area::new(Id::unique("waiting"))
             .order(Order::Middle)
-            .anchor(Align2::CENTER_CENTER, [0.0, theme::BAR_HEIGHT / 2.0])
+            .pivot(Align2::CENTER_CENTER)
+            .fixed_pos(center)
             .show(ctx, |ui| {
                 theme::panel().show(ui, |ui| {
                     ui.set_max_width(440.0);
@@ -544,7 +678,35 @@ fn tab_display(ui: &mut egui::Ui, settings: &mut Settings) {
     });
     ui.checkbox(&mut settings.show_stats, "Link and video values");
     ui.checkbox(&mut settings.show_osd, "Flight values (MAVLink OSD)");
-    ui.checkbox(&mut settings.auto_hide, "Hide the bar during video");
+    theme::section(ui, "Bar");
+    row(ui, "Position", |ui| {
+        theme::segmented(
+            ui,
+            &mut settings.bar_position,
+            &[
+                (BarPosition::Top, "Top"),
+                (BarPosition::Left, "Left"),
+                (BarPosition::Right, "Right"),
+                (BarPosition::Both, "Both"),
+            ],
+        );
+    });
+    row(ui, "Bar", |ui| {
+        theme::segmented(
+            ui,
+            &mut settings.bar_mode,
+            &[
+                (BarMode::AutoHide, "Auto-hide"),
+                (BarMode::Always, "Always"),
+                (BarMode::Beside, "Beside"),
+            ],
+        );
+    });
+    ui.label(theme::caption(
+        "Auto-hide: over the video, hidden 5 s after the last touch while video plays; a tap shows it. Always: \
+         over the video. Beside: the bar has its own space and the video fits into the rest. Bars on both sides: \
+         link values on the left, video values and the buttons on the right.",
+    ));
 }
 
 fn tab_alarms(ui: &mut egui::Ui, settings: &mut Settings) {
@@ -738,89 +900,207 @@ fn codec_name(c: Option<Codec>) -> &'static str {
     }
 }
 
-/// The link and video values, as many as the width takes, in order of importance.
-fn readouts(ui: &mut egui::Ui, s: &Status, settings: &Settings) {
-    let available = ui.available_width();
+/// The parts of the content of the bars, for bars on both sides.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    All,
+    Link,
+    Video,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Link,
+    Video,
+}
+
+/// One readout: a caption above a value of one or more coloured parts.
+struct Item {
+    group: Group,
+    caption: &'static str,
+    parts: Vec<(String, Color32)>,
+    /// The width that it takes in the top bar.
+    width: f32,
+}
+
+impl Item {
+    fn new(group: Group, caption: &'static str, width: f32, parts: Vec<(String, Color32)>) -> Self {
+        Self {
+            group,
+            caption,
+            parts,
+            width,
+        }
+    }
+
+    /// The height in a side bar: the caption and each line of the value.
+    fn height(&self) -> f32 {
+        let lines = 1 + self.parts.iter().map(|(t, _)| t.matches('\n').count()).sum::<usize>();
+        theme::TYPE_CAPTION + 4.0 + lines as f32 * (theme::TYPE_DATA + 4.0) + theme::SPACE_2
+    }
+}
+
+/// The state annunciators of a part: the link state on the left, the recording and the phone state on the right.
+fn chips(s: &Status, part: Part) -> Vec<(String, Color32)> {
+    let mut out = Vec::new();
+    if part != Part::Video {
+        let (word, color) = state_chip(s);
+        out.push((word.to_owned(), color));
+    }
+    if part != Part::Link {
+        if let Some(started) = s.recording {
+            let t = started.elapsed().as_secs();
+            out.push((format!("REC {:02}:{:02}", t / 60, t % 60), theme::warning()));
+        }
+        if let Some((word, critical)) = thermal(s) {
+            out.push((
+                word.to_owned(),
+                if critical { theme::warning() } else { theme::caution() },
+            ));
+        }
+    }
+    out
+}
+
+/// The link and video values in order of importance. `narrow`: values on more lines, for a side bar.
+fn items(s: &Status, settings: &Settings, narrow: bool) -> Vec<Item> {
     let adapter = matches!(s.adapter, Adapter::Running(_));
-    let mut used = 0.0;
-    let mut fits = |w: f32| {
-        used += w;
-        used <= available
-    };
-    if adapter && fits(130.0) {
-        match (s.antennas, s.wfb.signal) {
+    let nl = if narrow { "\n" } else { " " };
+    let mut list = Vec::new();
+    if adapter {
+        let parts = match (s.antennas, s.wfb.signal) {
             (Some(a), _) => {
                 // Both antennas; the weaker one in caution when it is far below: a broken or badly placed antenna.
-                let weak = |i: usize| {
-                    if a.dbm[1 - i] - a.dbm[i] > ANTENNA_IMBALANCE {
+                let best = if a.dbm[0] >= a.dbm[1] { 0 } else { 1 };
+                let color = |i: usize| {
+                    if i == best {
+                        signal_color(a.best_dbm())
+                    } else if a.dbm[best] - a.dbm[i] > ANTENNA_IMBALANCE {
                         theme::caution()
                     } else {
                         theme::text()
                     }
                 };
-                let (ta, tb) = (format!("A {}", a.dbm[0]), format!("  B {} dBm", a.dbm[1]));
-                let best = if a.dbm[0] >= a.dbm[1] { 0 } else { 1 };
-                let color = |i: usize| if i == best { signal_color(a.best_dbm()) } else { weak(i) };
-                theme::readout_parts(ui, "Signal", &[(&ta, color(0)), (&tb, color(1))]);
+                let sep = if narrow { "\n" } else { "  " };
+                vec![
+                    (format!("A {}", a.dbm[0]), color(0)),
+                    (format!("{sep}B {} dBm", a.dbm[1]), color(1)),
+                ]
             }
-            (None, Some(dbm)) => theme::readout(ui, "Signal", &format!("{dbm} dBm"), signal_color(dbm)),
-            (None, None) => theme::readout(ui, "Signal", "–", theme::muted()),
+            (None, Some(dbm)) => vec![(format!("{dbm} dBm"), signal_color(dbm))],
+            (None, None) => vec![("–".to_owned(), theme::muted())],
+        };
+        list.push(Item::new(Group::Link, "Signal", 130.0, parts));
+        if let Some(a) = s.antennas {
+            let snr = format!("{} dB", a.snr[0].max(a.snr[1]));
+            list.push(Item::new(Group::Link, "SNR", 70.0, vec![(snr, theme::text())]));
         }
+        let loss = format!("{:.1} %", s.loss * 100.0);
+        list.push(Item::new(Group::Link, "Loss", 64.0, vec![(loss, loss_color(s.loss))]));
     }
-    if adapter
-        && let Some(a) = s.antennas
-        && fits(70.0)
-    {
-        theme::readout(ui, "SNR", &format!("{} dB", a.snr[0].max(a.snr[1])), theme::text());
-    }
-    if adapter && fits(64.0) {
-        theme::readout(ui, "Loss", &format!("{:.1} %", s.loss * 100.0), loss_color(s.loss));
-    }
-    if fits(86.0) {
-        theme::readout(ui, "Rate", &format!("{:.1} Mbit/s", s.mbps), theme::text());
-    }
+    let rate = format!("{:.1} Mbit/s", s.mbps);
+    list.push(Item::new(Group::Link, "Rate", 86.0, vec![(rate, theme::text())]));
     let v = &s.video;
-    if fits(150.0) {
-        let text = if v.width > 0 {
-            format!("{} {}×{} {:.0} fps", codec_name(v.codec), v.width, v.height, v.fps)
-        } else {
-            codec_name(v.codec).into()
-        };
-        theme::readout(ui, "Video", &text, theme::text());
-    }
-    if fits(96.0) {
-        let kind = match &v.decoder {
-            Some(_) if v.hardware => " · HW",
-            Some(_) => " · SW",
-            None => "",
-        };
-        // A software decoder is a caution: it is slower and uses more power.
-        let color = if v.decoder.is_some() && !v.hardware {
-            theme::caution()
-        } else {
-            theme::text()
-        };
-        theme::readout(ui, "Decode", &format!("{:.0} ms{kind}", v.latency_ms), color);
-    }
+    let video = if v.width > 0 {
+        format!(
+            "{}{nl}{}×{}{nl}{:.0} fps",
+            codec_name(v.codec),
+            v.width,
+            v.height,
+            v.fps
+        )
+    } else {
+        codec_name(v.codec).into()
+    };
+    list.push(Item::new(Group::Video, "Video", 150.0, vec![(video, theme::text())]));
+    let kind = match &v.decoder {
+        Some(_) if v.hardware => " · HW",
+        Some(_) => " · SW",
+        None => "",
+    };
+    // A software decoder is a caution: it is slower and uses more power.
+    let color = if v.decoder.is_some() && !v.hardware {
+        theme::caution()
+    } else {
+        theme::text()
+    };
+    list.push(Item::new(
+        Group::Video,
+        "Decode",
+        96.0,
+        vec![(format!("{:.0} ms{kind}", v.latency_ms), color)],
+    ));
     if adapter
         && settings.uplink
         && let Some(score) = s.uplink_score
-        && fits(64.0)
     {
         let color = if s.uplink_error.is_some() {
             theme::warning()
         } else {
             theme::text()
         };
-        theme::readout(ui, "Score", &score.to_string(), color);
+        list.push(Item::new(Group::Link, "Score", 64.0, vec![(score.to_string(), color)]));
     }
-    if adapter && fits(48.0) {
-        theme::readout(ui, "FEC", &s.recovered.to_string(), theme::text());
+    if adapter {
+        list.push(Item::new(
+            Group::Link,
+            "FEC",
+            48.0,
+            vec![(s.recovered.to_string(), theme::text())],
+        ));
+        let channel = format!(
+            "{}{} · {} MHz",
+            settings.channel,
+            if narrow { "\n" } else { "" },
+            if settings.wide { 40 } else { 20 }
+        );
+        let channel = if narrow {
+            channel.replace("\n · ", "\n")
+        } else {
+            channel
+        };
+        list.push(Item::new(Group::Link, "Channel", 90.0, vec![(channel, theme::text())]));
     }
-    if adapter && fits(90.0) {
-        let channel = format!("{} · {} MHz", settings.channel, if settings.wide { 40 } else { 20 });
-        theme::readout(ui, "Channel", &channel, theme::text());
+    list
+}
+
+/// The readouts in a row, as many as the width takes, in order of importance.
+fn readouts_across(ui: &mut egui::Ui, list: &[Item]) {
+    let available = ui.available_width();
+    let mut used = 0.0;
+    for item in list {
+        used += item.width;
+        if used > available {
+            break;
+        }
+        let parts: Vec<(&str, Color32)> = item.parts.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+        theme::readout_parts(ui, item.caption, &parts);
     }
+}
+
+/// The readouts in a column, as many as `height` takes, in order of importance.
+fn readouts_down(ui: &mut egui::Ui, list: &[Item], height: f32) {
+    let mut used = 0.0;
+    for item in list {
+        used += item.height();
+        if used > height {
+            break;
+        }
+        let parts: Vec<(&str, Color32)> = item.parts.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+        theme::readout_parts(ui, item.caption, &parts);
+    }
+}
+
+/// An area for a bar: the fill goes to the screen edges, also below a cutout.
+fn bar_area(ctx: &egui::Context, id: &str, rect: Rect, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Area::new(Id::unique(id))
+        .order(Order::Middle)
+        .constrain_to(ctx.viewport_rect())
+        .fixed_pos(rect.min)
+        .show(ctx, |ui| {
+            ui.set_clip_rect(rect);
+            add(ui);
+        });
 }
 
 const OSD_WHITE: Color32 = Color32::WHITE;
@@ -854,12 +1134,12 @@ fn osd_line(p: &Painter, a: Pos2, b: Pos2, color: Color32) {
 }
 
 /// The flight values: horizon, mode, battery, position. Only the values that the telemetry gave.
-fn osd(p: &Painter, screen: egui::Rect, top: f32, t: &Telemetry, now: Instant) {
+/// `area`: where the texts go; `c`: the centre of the picture, for the horizon.
+fn osd(p: &Painter, area: Rect, c: Pos2, t: &Telemetry, now: Instant) {
     let fresh = t.last.is_some_and(|l| now - l < Duration::from_secs(3));
     if t.last.is_none() {
         return;
     }
-    let c = screen.center();
     let font = FontId::proportional(theme::OSD_TEXT);
     let big = theme::bold(theme::OSD_BIG);
 
@@ -877,8 +1157,8 @@ fn osd(p: &Painter, screen: egui::Rect, top: f32, t: &Telemetry, now: Instant) {
         }
     }
 
-    // Mode and arm state, centred below the bar.
-    let mut y = top;
+    // Mode and arm state, centred at the top.
+    let (cx, mut y) = (area.center().x, area.top());
     if let Some(mode) = &t.mode {
         let armed = match t.armed {
             Some(true) => "ARMED",
@@ -892,7 +1172,7 @@ fn osd(p: &Painter, screen: egui::Rect, top: f32, t: &Telemetry, now: Instant) {
         };
         osd_text(
             p,
-            pos2(c.x, y),
+            pos2(cx, y),
             Align2::CENTER_TOP,
             &format!("{mode}  {armed}"),
             big.clone(),
@@ -903,7 +1183,7 @@ fn osd(p: &Painter, screen: egui::Rect, top: f32, t: &Telemetry, now: Instant) {
     if !fresh {
         osd_text(
             p,
-            pos2(c.x, y),
+            pos2(cx, y),
             Align2::CENTER_TOP,
             "TELEMETRY LOST",
             big,
@@ -912,7 +1192,8 @@ fn osd(p: &Painter, screen: egui::Rect, top: f32, t: &Telemetry, now: Instant) {
     }
 
     // Battery, bottom left.
-    let edge = theme::EDGE + theme::SPACE_2;
+    let edge = theme::SPACE_2;
+    let screen = area;
     let mut lines = Vec::new();
     if let Some(v) = t.voltage {
         let mut s = format!("{v:.1} V");
@@ -978,10 +1259,10 @@ fn osd(p: &Painter, screen: egui::Rect, top: f32, t: &Telemetry, now: Instant) {
 }
 
 /// The link quality in one line, top left, when the bar is hidden.
-fn mini_stats(p: &Painter, screen: egui::Rect, s: &Status) {
+fn mini_stats(p: &Painter, area: Rect, s: &Status) {
     let font = FontId::proportional(theme::TYPE_CAPTION + 1.0);
-    let mut x = screen.left() + theme::EDGE;
-    let y = screen.top() + theme::EDGE;
+    let mut x = area.left();
+    let y = area.top();
     let mut put = |text: String, color: Color32| {
         let r = osd_text(p, pos2(x, y), Align2::LEFT_TOP, &text, font.clone(), color);
         x = r.right() + theme::SPACE_3;
@@ -1035,9 +1316,10 @@ fn signal_color_osd(dbm: i8) -> Color32 {
 }
 
 /// The status texts of the flight controller, bottom centre, for some seconds.
-fn messages(p: &Painter, screen: egui::Rect, t: &Telemetry, now: Instant, ctx: &egui::Context) {
+fn messages(p: &Painter, area: Rect, t: &Telemetry, now: Instant, ctx: &egui::Context) {
     let font = FontId::proportional(theme::OSD_TEXT);
-    let mut y = screen.bottom() - theme::EDGE - theme::SPACE_2;
+    let screen = area;
+    let mut y = area.bottom() - theme::SPACE_2;
     let mut next = None::<Duration>;
     for m in t.messages.iter().rev() {
         let age = now - m.at;

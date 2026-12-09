@@ -414,6 +414,37 @@ pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
     painter.galley(rect.center() - galley.size() / 2.0, galley, color);
 }
 
+/// A chip in a narrow column: a text that is too wide goes on more lines, at its spaces.
+pub fn chip_fitted(ui: &mut egui::Ui, text: &str, color: Color32, width: f32) {
+    let one_line = egui::WidgetText::from(RichText::new(text)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Body,
+    );
+    if one_line.size().x + 2.0 * SPACE_2 <= width {
+        chip(ui, text, color);
+        return;
+    }
+    let galley = egui::WidgetText::from(RichText::new(text.replace(' ', "\n")).color(color)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Body,
+    );
+    let size = Vec2::new(galley.size().x + 2.0 * SPACE_2, galley.size().y + 2.0 * SPACE_1);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        RADIUS_CONTROL,
+        color.gamma_multiply(0.10),
+        Stroke::new(1.0, color),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(rect.center() - galley.size() / 2.0, galley, color);
+}
+
 /// A caption above its value, as one label: it centres in a row like any other widget.
 pub fn readout(ui: &mut egui::Ui, caption_text: &str, value: &str, color: Color32) {
     readout_parts(ui, caption_text, &[(value, color)]);

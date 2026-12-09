@@ -19,6 +19,29 @@ pub enum Look {
     Glass,
 }
 
+/// Where the bar with the link and video values goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BarPosition {
+    #[default]
+    Top,
+    Left,
+    Right,
+    /// Link values on the left, video values and the buttons on the right.
+    Both,
+}
+
+/// How the bar shares the screen with the video.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BarMode {
+    /// Over the video; hidden some seconds after the last touch while video plays.
+    #[default]
+    AutoHide,
+    /// Over the video, always shown.
+    Always,
+    /// In its own space: the video fits into the rest of the screen.
+    Beside,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -35,7 +58,10 @@ pub struct Settings {
     pub show_osd: bool,
     /// Receive RTP on this UDP port too (a camera on the Wi-Fi network of the phone).
     pub udp_port: u16,
-    /// Hide the top bar after some seconds without a touch while video plays.
+    pub bar_position: BarPosition,
+    pub bar_mode: BarMode,
+    /// Settings of 0.1.0: false selected a bar that stays. Read once into `bar_mode`, not written.
+    #[serde(skip_serializing)]
     pub auto_hide: bool,
     /// Size of the interface relative to the system density.
     pub ui_scale: f32,
@@ -63,6 +89,8 @@ impl Default for Settings {
             show_stats: true,
             show_osd: true,
             udp_port: 5600,
+            bar_position: BarPosition::Top,
+            bar_mode: BarMode::AutoHide,
             auto_hide: true,
             ui_scale: 1.0,
             freeze_on_loss: false,
@@ -102,6 +130,10 @@ impl Settings {
             self.channel = Self::default().channel;
         }
         self.ui_scale = self.ui_scale.clamp(0.75, 1.5);
+        if !self.auto_hide {
+            self.bar_mode = BarMode::Always;
+            self.auto_hide = true;
+        }
         self.alarm_signal_dbm = self.alarm_signal_dbm.clamp(-100, -60);
         self.alarm_loss_percent = self.alarm_loss_percent.min(50);
         self.uplink_power = self.uplink_power.clamp(10, 63);
@@ -135,6 +167,14 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"channel": 99, "wide": true, "future": 1}"#).unwrap();
         let s = s.sanitized();
         assert_eq!((s.channel, s.wide), (161, true));
+    }
+
+    #[test]
+    fn a_bar_that_stays_in_0_1_0_settings_stays() {
+        let s: Settings = serde_json::from_str(r#"{"auto_hide": false}"#).unwrap();
+        let s = s.sanitized();
+        assert_eq!(s.bar_mode, BarMode::Always);
+        assert!(!serde_json::to_string(&s).unwrap().contains("auto_hide"));
     }
 
     #[test]

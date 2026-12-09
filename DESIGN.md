@@ -38,8 +38,17 @@ New tokens:
   cutout. Left: state annunciator (VIDEO, LINK, NO SIGNAL, NO ADAPTER, …) and REC with the time. Right: Settings
   (menu symbol) and Record. Between them: the link and video readouts (caption above value), as many as the
   width takes, in this order: Signal, Loss, Rate, Video, Decode, FEC, Channel.
-- The bar hides 5 s after the last touch while video plays. A tap on the video shows or hides it. It stays while
-  there is no video or the settings are open.
+- **Bar position** (Settings, Display): Top, Left, Right or Both. **Bar** (behaviour): Auto-hide (the default) hides
+  the bar 5 s after the last touch while video plays; a tap on the video shows or hides it; it stays while there is
+  no video or the settings are open. Always keeps it over the video. Beside gives the bar its own space: the video
+  surface fits into the rest of the screen, and nothing covers the picture.
+- **Side bars** (`SIDE_BAR_MIN` 104 wide, in `src/ui/layout.rs`): they fill the black area beside the picture when
+  it is wider (a 16:9 picture on a wider phone). Content from the top: the state annunciators (a word that is too
+  wide goes on more lines), the readouts in a column (values on more lines: `A −62` / `B −65 dBm`), and Record and
+  Settings at the bottom. With bars on both sides: link values on the left, video values, REC and the buttons on
+  the right. 1 pt hairline on the edge to the video.
+- **OSD area**: inside the safe area and not below a bar; with Beside also inside the picture. The horizon is at the
+  centre of the picture.
 - **Alarms**: ⚠ and the alarm word (LOW SIGNAL, HIGH LOSS, VIDEO LOST) in bold OSD text and the warning colour,
   centred below the flight mode. They show also when the bar is hidden.
 - **Signal readout**: `A −62  B −65 dBm`. The stronger antenna has the colour of its signal band; the weaker one is

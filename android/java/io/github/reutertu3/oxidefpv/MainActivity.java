@@ -280,20 +280,32 @@ public final class MainActivity extends Activity {
         fitVideo();
     }
 
-    private void fitVideo() {
+    /** Fits the video into the area that the interface gives (Native.videoArea), else into the whole screen. */
+    void fitVideo() {
         View parent = (View) video.getParent();
         int pw = parent.getWidth(), ph = parent.getHeight();
         if (pw == 0 || ph == 0) return;
-        int w = pw, h = (int) ((long) pw * videoHeight / videoWidth);
-        if (h > ph) {
-            h = ph;
-            w = (int) ((long) ph * videoWidth / videoHeight);
+        int[] a = Native.videoArea;
+        int left = 0, top = 0, aw = pw, ah = ph;
+        if (a != null && a[2] > a[0] && a[3] > a[1]) {
+            left = Math.max(0, a[0]);
+            top = Math.max(0, a[1]);
+            aw = Math.min(pw, a[2]) - left;
+            ah = Math.min(ph, a[3]) - top;
         }
+        int w = aw, h = (int) ((long) aw * videoHeight / videoWidth);
+        if (h > ah) {
+            h = ah;
+            w = (int) ((long) ah * videoWidth / videoHeight);
+        }
+        int x = left + (aw - w) / 2, y = top + (ah - h) / 2;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) video.getLayoutParams();
-        if (lp.width != w || lp.height != h) {
+        if (lp.width != w || lp.height != h || lp.leftMargin != x || lp.topMargin != y) {
             lp.width = w;
             lp.height = h;
-            lp.gravity = Gravity.CENTER;
+            lp.gravity = Gravity.TOP | Gravity.START;
+            lp.leftMargin = x;
+            lp.topMargin = y;
             video.setLayoutParams(lp);
         }
     }

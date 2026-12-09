@@ -52,7 +52,7 @@ flowchart LR
 | **Robustness** | A foreground service with a wake lock while the adapter is open (link, alarms and recording continue with the screen off). Sustained performance mode (constant clocks over a long flight). A low-latency Wi-Fi lock for UDP video. PHONE HOT / PHONE OVERHEATING from the thermal status of Android. 16 USB transfers of 32 KiB in flight. |
 | **OSD** | MAVLink 1 and 2 from ArduPilot and PX4: horizon, mode, armed state, battery, altitude, speed, home distance, GPS, throttle, messages. |
 | **Recording** | The received stream to MP4, without a new encode, in Movies/OxideFPV. |
-| **Interface** | The design of OxideGroundControl (B612 font, dark, bright and glass themes), sized for touch. The bar hides itself during video; a tap shows it. |
+| **Interface** | The design of OxideGroundControl (B612 font, dark, bright and glass themes), sized for touch. The bar can be at the top, at the left, at the right or on both sides, over the video (hidden during video, or always) or beside it (the video fits into the rest of the screen, which uses the black areas beside a 16:9 picture). Settings in tabs. |
 
 ## Performance
 

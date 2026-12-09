@@ -47,6 +47,15 @@ final class Native {
         if (a != null) a.runOnUiThread(() -> a.setVideoSize(width, height));
     }
 
+    /** The area for the video in pixels (left, top, right, bottom): bars beside the video take the rest. */
+    static volatile int[] videoArea;
+
+    static void setVideoArea(int left, int top, int right, int bottom) {
+        videoArea = new int[] {left, top, right, bottom};
+        MainActivity a = activity.get();
+        if (a != null) a.runOnUiThread(a::fitVideo);
+    }
+
     static void onRecordingSaved(String path) {
         MainActivity a = activity.get();
         if (a != null) a.publishRecording(path);
