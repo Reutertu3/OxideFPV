@@ -84,6 +84,23 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, actions: impl Fn(Action)) {
                         pressed,
                         modifiers: Default::default(),
                     };
+                    // The touch event tells egui that this is a touch screen: scroll areas then scroll by drag.
+                    let phase = match action {
+                        0 => Some(egui::TouchPhase::Start),
+                        2 if touching => Some(egui::TouchPhase::Move),
+                        1 => Some(egui::TouchPhase::End),
+                        3 => Some(egui::TouchPhase::Cancel),
+                        _ => None,
+                    };
+                    if let Some(phase) = phase {
+                        events.push(Event::Touch {
+                            device_id: egui::TouchDeviceId(0),
+                            id: egui::TouchId(0),
+                            phase,
+                            pos,
+                            force: None,
+                        });
+                    }
                     match action {
                         0 => {
                             touching = true;
