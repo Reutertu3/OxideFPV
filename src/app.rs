@@ -29,9 +29,12 @@ pub enum Adapter {
     Failed(String),
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct VideoStats {
     pub codec: Option<Codec>,
+    /// The component name of the decoder, for example `c2.qti.hevc.decoder.low_latency`.
+    pub decoder: Option<String>,
+    pub hardware: bool,
     pub width: u32,
     pub height: u32,
     pub fps: f32,

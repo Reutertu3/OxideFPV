@@ -44,7 +44,7 @@ flowchart LR
 | | |
 | --- | --- |
 | **Link** | RTL8812AU (34 USB IDs of rtw88), channels 1–13 and 36–177, 20 or 40 MHz, live channel change. Default OpenIPC key or your `gs.key`. Signal, loss, FEC recovery and rate each second. |
-| **Video** | H.264 and H.265, hardware decode with the low-latency settings of Android 11 and the vendor keys of Qualcomm and Samsung. Decode latency is shown. A dropped picture makes the decoder wait for the next key frame, so there are no smeared pictures. |
+| **Video** | H.264 and H.265, hardware decode with the low-latency settings of Android 11 and the vendor keys of Qualcomm and Samsung. On Snapdragon, the Qualcomm decoder is selected by name (the `low_latency` variant first, pictures out in decode order). The bar shows HW or SW. Decode latency is shown. A dropped picture makes the decoder wait for the next key frame, so there are no smeared pictures. |
 | **OSD** | MAVLink 1 and 2 from ArduPilot and PX4: horizon, mode, armed state, battery, altitude, speed, home distance, GPS, throttle, messages. |
 | **Recording** | The received stream to MP4, without a new encode, in Movies/OxideFPV. |
 | **Interface** | The design of OxideGroundControl (B612 font, dark, bright and glass themes), sized for touch. The bar hides itself during video; a tap shows it. |

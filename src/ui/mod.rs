@@ -443,6 +443,12 @@ fn settings_content(
         "Frames {} · other {} · FEC recovered {} · lost {} · bad sessions {} · telemetry frames {} · MAVLink packets {} · decoder drops {}",
         w.frames, w.other, w.recovered, w.lost, w.bad_sessions, w.telemetry_frames, s.telemetry.packets, s.video.dropped
     )));
+    if let Some(name) = &s.video.decoder {
+        ui.label(theme::caption(format!(
+            "Decoder {name} ({})",
+            if s.video.hardware { "hardware" } else { "software" }
+        )));
+    }
     if let Some(from) = &s.udp_from {
         ui.label(theme::caption(format!("UDP video from {from}")));
     }
@@ -528,8 +534,19 @@ fn readouts(ui: &mut egui::Ui, s: &Status, settings: &Settings) {
         };
         theme::readout(ui, "Video", &text, theme::text());
     }
-    if fits(64.0) {
-        theme::readout(ui, "Decode", &format!("{:.0} ms", v.latency_ms), theme::text());
+    if fits(96.0) {
+        let kind = match &v.decoder {
+            Some(_) if v.hardware => " · HW",
+            Some(_) => " · SW",
+            None => "",
+        };
+        // A software decoder is a caution: it is slower and uses more power.
+        let color = if v.decoder.is_some() && !v.hardware {
+            theme::caution()
+        } else {
+            theme::text()
+        };
+        theme::readout(ui, "Decode", &format!("{:.0} ms{kind}", v.latency_ms), color);
     }
     if adapter && fits(48.0) {
         theme::readout(ui, "FEC", &s.recovered.to_string(), theme::text());

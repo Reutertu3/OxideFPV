@@ -31,6 +31,7 @@ pub const MUXER_OUTPUT_MPEG_4: c_int = 0;
 #[link(name = "mediandk")]
 unsafe extern "C" {
     pub fn AMediaCodec_createDecoderByType(mime: *const c_char) -> *mut AMediaCodec;
+    pub fn AMediaCodec_createCodecByName(name: *const c_char) -> *mut AMediaCodec;
     pub fn AMediaCodec_configure(
         codec: *mut AMediaCodec,
         format: *const AMediaFormat,

@@ -229,6 +229,100 @@ fn c(s: &str) -> CString {
     CString::new(s).unwrap_or_default()
 }
 
+/// Makes, configures and starts a decoder: the one with `name`, or the one that Android selects for the type.
+///
+/// # Safety
+/// `window` must be a valid native window.
+unsafe fn open(name: Option<&str>, mime: &str, params: &ParameterSets, window: &Window) -> Option<*mut AMediaCodec> {
+    // SAFETY: NDK calls with checked pointers; the codec is deleted on each error path.
+    unsafe {
+        let raw = match name {
+            Some(n) => AMediaCodec_createCodecByName(c(n).as_ptr()),
+            None => AMediaCodec_createDecoderByType(c(mime).as_ptr()),
+        };
+        if raw.is_null() {
+            return None;
+        }
+        let qualcomm = name.is_some_and(|n| n.contains(".qti.") || n.contains(".qcom."));
+        // The low-latency keys first; without them when the decoder does not accept them.
+        for low_latency in [true, false] {
+            let format = AMediaFormat_new();
+            AMediaFormat_setString(format, c("mime").as_ptr(), c(mime).as_ptr());
+            AMediaFormat_setInt32(format, c("width").as_ptr(), 1920);
+            AMediaFormat_setInt32(format, c("height").as_ptr(), 1080);
+            AMediaFormat_setInt32(format, c("max-input-size").as_ptr(), 2 << 20);
+            AMediaFormat_setBuffer(
+                format,
+                c("csd-0").as_ptr(),
+                params.csd0.as_ptr().cast(),
+                params.csd0.len(),
+            );
+            if let Some(csd1) = &params.csd1 {
+                AMediaFormat_setBuffer(format, c("csd-1").as_ptr(), csd1.as_ptr().cast(), csd1.len());
+            }
+            if low_latency {
+                AMediaFormat_setInt32(format, c("low-latency").as_ptr(), 1);
+                AMediaFormat_setInt32(format, c("priority").as_ptr(), 0);
+                // Vendor keys of Qualcomm and Samsung decoders, also before Android 11.
+                AMediaFormat_setInt32(format, c("vendor.qti-ext-dec-low-latency.enable").as_ptr(), 1);
+                AMediaFormat_setInt32(format, c("vendor.rtc-ext-dec-low-latency.enable").as_ptr(), 1);
+                if qualcomm {
+                    // Pictures out in decode order: OpenIPC streams have no B-frames, so the decoder need not
+                    // hold pictures back to reorder them.
+                    AMediaFormat_setInt32(format, c("vendor.qti-ext-dec-picture-order.enable").as_ptr(), 1);
+                }
+            }
+            let status = AMediaCodec_configure(raw, format, window.0, std::ptr::null_mut(), 0);
+            AMediaFormat_delete(format);
+            if status == 0 {
+                if AMediaCodec_start(raw) == 0 {
+                    return Some(raw);
+                }
+                break;
+            }
+            log::warn!(
+                "configure {} (low latency {low_latency}): {status}",
+                name.unwrap_or(mime)
+            );
+        }
+        AMediaCodec_delete(raw);
+        None
+    }
+}
+
+/// The component name (`AMediaCodec_getName`, API 28): looked up at run time, so the app still loads on API 26.
+fn codec_name(raw: *mut AMediaCodec) -> Option<String> {
+    type GetName = unsafe extern "C" fn(*mut AMediaCodec, *mut *mut std::ffi::c_char) -> media_status_t;
+    type ReleaseName = unsafe extern "C" fn(*mut AMediaCodec, *mut std::ffi::c_char);
+    // SAFETY: dlsym of libmediandk functions with their NDK signatures; the name is released after the copy.
+    unsafe {
+        let lib = libc::dlopen(c"libmediandk.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD);
+        if lib.is_null() {
+            return None;
+        }
+        let get = libc::dlsym(lib, c"AMediaCodec_getName".as_ptr());
+        let release = libc::dlsym(lib, c"AMediaCodec_releaseName".as_ptr());
+        if get.is_null() || release.is_null() {
+            return None;
+        }
+        let get = std::mem::transmute::<*mut std::ffi::c_void, GetName>(get);
+        let release = std::mem::transmute::<*mut std::ffi::c_void, ReleaseName>(release);
+        let mut out = std::ptr::null_mut();
+        if get(raw, &mut out) != 0 || out.is_null() {
+            return None;
+        }
+        let name = std::ffi::CStr::from_ptr(out).to_string_lossy().into_owned();
+        release(raw, out);
+        Some(name)
+    }
+}
+
+/// The software decoders of Android (Codec2 and OMX); all others are hardware decoders.
+fn is_hardware(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    !(n.starts_with("c2.android.") || n.starts_with("omx.google.") || n.contains(".sw.") || n.starts_with("video/"))
+}
+
 impl Instance {
     fn new(
         codec: Codec,
@@ -241,57 +335,46 @@ impl Instance {
             Codec::H264 => "video/avc",
             Codec::H265 => "video/hevc",
         };
-        // SAFETY: plain NDK calls; each pointer is checked before use and owned by this function or `Codec_`.
-        let handle = unsafe {
-            let raw = AMediaCodec_createDecoderByType(c(mime).as_ptr());
-            if raw.is_null() {
-                return Err(format!("no decoder for {mime}"));
-            }
-            let handle = Codec_(raw);
-            let mut ok = false;
-            // The low-latency keys first; without them when the decoder does not accept them.
-            for low_latency in [true, false] {
-                let format = AMediaFormat_new();
-                AMediaFormat_setString(format, c("mime").as_ptr(), c(mime).as_ptr());
-                AMediaFormat_setInt32(format, c("width").as_ptr(), 1920);
-                AMediaFormat_setInt32(format, c("height").as_ptr(), 1080);
-                AMediaFormat_setInt32(format, c("max-input-size").as_ptr(), 2 << 20);
-                AMediaFormat_setBuffer(
-                    format,
-                    c("csd-0").as_ptr(),
-                    params.csd0.as_ptr().cast(),
-                    params.csd0.len(),
-                );
-                if let Some(csd1) = &params.csd1 {
-                    AMediaFormat_setBuffer(format, c("csd-1").as_ptr(), csd1.as_ptr().cast(), csd1.len());
-                }
-                if low_latency {
-                    AMediaFormat_setInt32(format, c("low-latency").as_ptr(), 1);
-                    AMediaFormat_setInt32(format, c("priority").as_ptr(), 0);
-                    // Vendor keys of Qualcomm and Samsung decoders before Android 11.
-                    AMediaFormat_setInt32(format, c("vendor.qti-ext-dec-low-latency.enable").as_ptr(), 1);
-                    AMediaFormat_setInt32(format, c("vendor.rtc-ext-dec-low-latency.enable").as_ptr(), 1);
-                }
-                let status = AMediaCodec_configure(raw, format, window.0, std::ptr::null_mut(), 0);
-                AMediaFormat_delete(format);
-                if status == 0 {
-                    ok = true;
-                    break;
-                }
-                log::warn!("configure {mime} (low latency {low_latency}): {status}");
-            }
-            if !ok {
-                AMediaCodec_delete(raw);
-                return Err(format!("{mime}: the decoder does not take the stream"));
-            }
-            let status = AMediaCodec_start(raw);
-            if status != 0 {
-                AMediaCodec_delete(raw);
-                return Err(format!("{mime}: start {status}"));
-            }
-            Arc::new(handle)
+        // Snapdragon: the hardware decoders of Qualcomm by name, the low-latency variant first (newer SoCs have
+        // it), then Codec2 and OMX. Other systems and a failed configure fall back to the decoder that Android
+        // selects for the type, which is the hardware decoder when the device has one.
+        let names: &[&str] = match codec {
+            Codec::H264 => &[
+                "c2.qti.avc.decoder.low_latency",
+                "c2.qti.avc.decoder",
+                "OMX.qcom.video.decoder.avc",
+            ],
+            Codec::H265 => &[
+                "c2.qti.hevc.decoder.low_latency",
+                "c2.qti.hevc.decoder",
+                "OMX.qcom.video.decoder.hevc",
+            ],
         };
-        log::info!("decoder {mime} started");
+        let (raw, name) = names
+            .iter()
+            .map(|&n| Some(n))
+            .chain([None])
+            .find_map(|name| {
+                // SAFETY: each pointer is checked; a codec that is not started is deleted in `open`.
+                let raw = unsafe { open(name, mime, &params, &window) }?;
+                Some((
+                    raw,
+                    codec_name(raw)
+                        .or(name.map(str::to_owned))
+                        .unwrap_or_else(|| mime.into()),
+                ))
+            })
+            .ok_or_else(|| format!("{mime}: no decoder takes the stream"))?;
+        let handle = Arc::new(Codec_(raw));
+        let hardware = is_hardware(&name);
+        log::info!(
+            "decoder {name} started ({})",
+            if hardware { "hardware" } else { "software" }
+        );
+        shared.update(|s| {
+            s.video.decoder = Some(name.clone());
+            s.video.hardware = hardware;
+        });
         shared.update(|s| s.video.codec = Some(codec));
 
         let stop = Arc::new(AtomicBool::new(false));
