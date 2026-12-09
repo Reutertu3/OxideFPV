@@ -339,7 +339,7 @@ impl Receiver {
 
     /// Waits up to `timeout` for received data and gives each good 802.11 frame, without FCS, and its signal in
     /// dBm to `frame`.
-    pub fn poll(&mut self, timeout: Duration, frame: &mut dyn FnMut(&[u8], Option<i8>)) -> Result<(), String> {
+    pub fn poll(&mut self, timeout: Duration, frame: &mut dyn FnMut(&[u8], Option<Rx>)) -> Result<(), String> {
         let Some(done) = self.endpoint.wait_next_complete(timeout) else {
             return Ok(());
         };
@@ -375,8 +375,24 @@ fn dig(igi: u8, false_alarms: u32) -> u8 {
     (i16::from(igi) + step - 2).clamp(i16::from(DIG_MIN), i16::from(DIG_MAX)) as u8
 }
 
+/// The reception values of a frame, per antenna path (A, B).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rx {
+    /// Signal in dBm.
+    pub dbm: [i8; 2],
+    /// Signal-to-noise ratio in dB.
+    pub snr: [i8; 2],
+}
+
+impl Rx {
+    /// The stronger path, which the receiver mostly decodes.
+    pub fn best_dbm(&self) -> i8 {
+        self.dbm[0].max(self.dbm[1])
+    }
+}
+
 /// Splits a bulk in transfer into frames (`rtw_usb_rx_handler`, `rtw_rx_query_rx_desc`), each with its signal.
-fn frames(buf: &[u8], frame: &mut dyn FnMut(&[u8], Option<i8>)) {
+fn frames(buf: &[u8], frame: &mut dyn FnMut(&[u8], Option<Rx>)) {
     let word = |at: usize| u32::from_le_bytes([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]]);
     let mut at = 0;
     while at + RX_DESC <= buf.len() {
@@ -402,15 +418,22 @@ fn frames(buf: &[u8], frame: &mut dyn FnMut(&[u8], Option<i8>)) {
     }
 }
 
-/// The stronger of the two paths in dBm, from the phy status after the descriptor (`rtw88xxa_query_phy_status`).
-/// Only for OFDM rates: the CCK report has another format.
-fn signal(desc: &[u8], w0: u32, rate: u32) -> Option<i8> {
+/// The signal of each path in dBm and its SNR, from the phy status after the descriptor
+/// (`rtw88xxa_query_phy_status`, `struct rtw_jaguar_phy_status_rpt`). Only for OFDM rates: the CCK report has another
+/// format.
+fn signal(desc: &[u8], w0: u32, rate: u32) -> Option<Rx> {
     let physt = w0 & (1 << 26) != 0 && (w0 >> 16) & 0xf != 0;
     if !physt || rate <= 3 {
         return None;
     }
-    let gain = |at: usize| desc.get(RX_DESC + at).map(|g| i16::from(g & 0x7f));
-    Some((gain(0)?.max(gain(1)?) - 110) as i8)
+    let byte = |at: usize| desc.get(RX_DESC + at).copied();
+    let dbm = |at: usize| byte(at).map(|g| ((g & 0x7f) as i16 - 110) as i8);
+    // RXSNR_A (w3 bits 24-31) and RXSNR_B (w4 bits 0-7): signed, in 0.5 dB.
+    let snr = |at: usize| byte(at).map(|v| (v as i8) / 2);
+    Some(Rx {
+        dbm: [dbm(0)?, dbm(1)?],
+        snr: [snr(15)?, snr(16)?],
+    })
 }
 
 struct Chip {
@@ -1100,11 +1123,18 @@ mod tests {
         let mut buf = descriptor(14, false, 4, 0);
         buf[12] = 0x0c; // MCS 0
         buf.extend([40, 52]); // gain of path A and B
-        buf.extend([0; 30]);
+        buf.extend([0; 13]);
+        buf.extend([48, (-6i8) as u8]); // SNR of path A and B, 0.5 dB
+        buf.extend([0; 15]);
         buf.extend([0; 14]);
         let mut got = Vec::new();
         frames(&buf, &mut |_, s| got.push(s));
-        assert_eq!(got, vec![Some(52 - 110)]);
+        let rx = Rx {
+            dbm: [40 - 110, 52 - 110],
+            snr: [24, -3],
+        };
+        assert_eq!(got, vec![Some(rx)]);
+        assert_eq!(rx.best_dbm(), 52 - 110);
         // A CCK rate has no OFDM report.
         buf[12] = 0x01;
         frames(&buf, &mut |_, s| got.push(s));

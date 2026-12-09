@@ -51,6 +51,8 @@ pub struct Status {
     /// What the link waits for, when it does not receive video.
     pub link_message: Option<String>,
     pub wfb: wfb::Stats,
+    /// Mean signal and SNR of each antenna path in the last second.
+    pub antennas: Option<crate::rtl8812au::Rx>,
     /// The RTP payload rate of the last second, Mbit/s.
     pub mbps: f32,
     /// Loss of the last second: lost fragments ÷ (lost + received packets).
@@ -77,6 +79,11 @@ pub enum Action {
     /// Ask again for the USB permission of a connected adapter.
     RequestUsb,
     SettingsChanged,
+    /// Sound and/or vibrate for a link alarm.
+    Alarm {
+        sound: bool,
+        vibrate: bool,
+    },
 }
 
 /// Wakes the interface thread to draw the new state.

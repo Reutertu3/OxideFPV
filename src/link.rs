@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::app::{Adapter, Shared, VideoSink};
 use crate::mavlink;
-use crate::rtl8812au::Receiver;
+use crate::rtl8812au::{Receiver, Rx};
 use crate::rtp::Depacketizer;
 use crate::settings::untune;
 use crate::wfb::{Aggregator, OPENIPC_CHANNEL, OPENIPC_TELEMETRY, Stats};
@@ -135,11 +135,10 @@ fn run_adapter(
 
         adapter.poll(POLL, &mut |frame, signal| {
             let channel_id = frame.get(12..16);
-            if let Some(s) = signal
+            if let Some(rx) = signal
                 && frame.get(12..15) == Some(&OPENIPC_CHANNEL.to_be_bytes()[..3])
             {
-                window.signal_sum += i64::from(s);
-                window.signal_count += 1;
+                window.add(&rx);
             }
             if channel_id == Some(&OPENIPC_TELEMETRY.to_be_bytes()) {
                 telemetry.push(frame, &mut |packet| {
@@ -164,7 +163,8 @@ fn run_adapter(
             let elapsed = report.elapsed().as_secs_f32();
             report = Instant::now();
             let mut stats = video.stats;
-            stats.signal = (window.signal_count > 0).then(|| (window.signal_sum / window.signal_count) as i8);
+            let antennas = window.mean();
+            stats.signal = antennas.map(|a| a.best_dbm());
             stats.telemetry_frames = telemetry.stats.frames;
             let lost = stats.lost - last_stats.lost;
             let recovered = stats.recovered - last_stats.recovered;
@@ -187,6 +187,7 @@ fn run_adapter(
             }
             shared.update(|s| {
                 s.wfb = stats;
+                s.antennas = antennas;
                 s.link_message = message;
                 s.mbps = window.bytes as f32 * 8.0 / 1e6 / elapsed;
                 s.recovered = recovered;
@@ -204,12 +205,31 @@ fn run_adapter(
     Ok(())
 }
 
+/// The values of one second.
 #[derive(Default)]
 struct Window {
     packets: u64,
     bytes: u64,
-    signal_sum: i64,
-    signal_count: i64,
+    /// dBm of path A and B, SNR of path A and B.
+    sums: [i64; 4],
+    count: i64,
+}
+
+impl Window {
+    fn add(&mut self, rx: &Rx) {
+        for (sum, v) in self.sums.iter_mut().zip([rx.dbm[0], rx.dbm[1], rx.snr[0], rx.snr[1]]) {
+            *sum += i64::from(v);
+        }
+        self.count += 1;
+    }
+
+    fn mean(&self) -> Option<Rx> {
+        let m = |i: usize| (self.sums[i] / self.count) as i8;
+        (self.count > 0).then(|| Rx {
+            dbm: [m(0), m(1)],
+            snr: [m(2), m(3)],
+        })
+    }
 }
 
 fn shared_telemetry(shared: &Shared, parser: &mut mavlink::Parser, data: &[u8]) {
@@ -260,13 +280,17 @@ pub fn start_udp_video(shared: Arc<Shared>, port: u16, sink: Arc<dyn VideoSink>)
                     std::thread::sleep(POLL);
                 }
             }
-            if bytes > 0 && report.elapsed() >= Duration::from_secs(1) {
+            // After a sender was heard, report each second, also 0 Mbit/s when it stops.
+            if from.is_some() && report.elapsed() >= Duration::from_secs(1) {
                 let mbps = bytes as f32 * 8.0 / 1e6 / report.elapsed().as_secs_f32();
                 report = Instant::now();
                 bytes = 0;
+                let heard = mbps > 0.0;
                 shared.update(|s| {
                     s.udp_from = from.map(|a| a.to_string());
-                    s.udp_last = Some(Instant::now());
+                    if heard {
+                        s.udp_last = Some(Instant::now());
+                    }
                     // The adapter has its own rate; without it the UDP rate is the one shown.
                     if !matches!(s.adapter, Adapter::Running(_)) {
                         s.mbps = mbps;

@@ -54,6 +54,11 @@ final class Native {
         if (a != null) a.runOnUiThread(a::pickKey);
     }
 
+    static void alarm(boolean sound, boolean vibrate) {
+        MainActivity a = activity.get();
+        if (a != null) a.runOnUiThread(() -> a.alarm(sound, vibrate));
+    }
+
     static void requestUsb() {
         MainActivity a = activity.get();
         if (a != null) a.runOnUiThread(() -> a.scanUsb(true));

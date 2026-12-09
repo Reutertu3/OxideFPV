@@ -39,6 +39,12 @@ pub struct Settings {
     pub auto_hide: bool,
     /// Size of the interface relative to the system density.
     pub ui_scale: f32,
+    pub alarm_sound: bool,
+    pub alarm_vibrate: bool,
+    /// Low signal alarm below this mean signal of the stronger antenna.
+    pub alarm_signal_dbm: i8,
+    /// High loss alarm from this loss; 0: off.
+    pub alarm_loss_percent: u8,
 }
 
 impl Default for Settings {
@@ -53,6 +59,10 @@ impl Default for Settings {
             udp_port: 5600,
             auto_hide: true,
             ui_scale: 1.0,
+            alarm_sound: true,
+            alarm_vibrate: true,
+            alarm_signal_dbm: -85,
+            alarm_loss_percent: 10,
         }
     }
 }
@@ -83,6 +93,8 @@ impl Settings {
             self.channel = Self::default().channel;
         }
         self.ui_scale = self.ui_scale.clamp(0.75, 1.5);
+        self.alarm_signal_dbm = self.alarm_signal_dbm.clamp(-100, -60);
+        self.alarm_loss_percent = self.alarm_loss_percent.min(50);
         self
     }
 

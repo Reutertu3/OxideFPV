@@ -18,8 +18,11 @@ const BAR_TIME: Duration = Duration::from_secs(5);
 /// Video counts as playing while the last picture is this new.
 const PLAYING: Duration = Duration::from_millis(1500);
 const MESSAGE_TIME: Duration = Duration::from_secs(10);
+/// The weaker antenna is shown in caution when it is this many dB below the stronger one.
+const ANTENNA_IMBALANCE: i8 = 10;
 
 pub struct Interface {
+    alarms: crate::alarm::Monitor,
     settings_open: bool,
     bar_until: Option<Instant>,
     look: Option<Look>,
@@ -29,6 +32,7 @@ pub struct Interface {
 impl Default for Interface {
     fn default() -> Self {
         Self {
+            alarms: crate::alarm::Monitor::default(),
             settings_open: false,
             bar_until: Some(Instant::now() + BAR_TIME),
             look: None,
@@ -105,6 +109,34 @@ impl Interface {
             mini_stats(&painter, screen, &status);
         }
         messages(&painter, screen, &status.telemetry, now, ctx);
+
+        let (active, sound) = self.alarms.check(&status, &settings, now);
+        let mut y = top
+            + if status.telemetry.mode.is_some() && settings.show_osd {
+                30.0
+            } else {
+                0.0
+            };
+        for alarm in active {
+            let r = osd_text(
+                &painter,
+                pos2(screen.center().x, y),
+                Align2::CENTER_TOP,
+                &format!("⚠ {}", alarm.word()),
+                theme::bold(theme::OSD_BIG),
+                theme::DARK.warning,
+            );
+            y = r.bottom() + 2.0;
+        }
+        if sound && (settings.alarm_sound || settings.alarm_vibrate) {
+            actions.push(Action::Alarm {
+                sound: settings.alarm_sound,
+                vibrate: settings.alarm_vibrate,
+            });
+        }
+        if let Some(d) = self.alarms.next_check(&status, now) {
+            ctx.request_repaint_after(d);
+        }
 
         if !playing && !self.settings_open {
             self.waiting(ctx, &status, &settings, &mut actions);
@@ -429,6 +461,22 @@ fn settings_content(
     ui.checkbox(&mut settings.show_osd, "Flight values (MAVLink OSD)");
     ui.checkbox(&mut settings.auto_hide, "Hide the bar during video");
 
+    theme::section(ui, "Alarms");
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut settings.alarm_sound, "Sound");
+        ui.add_space(theme::SPACE_4);
+        ui.checkbox(&mut settings.alarm_vibrate, "Vibration");
+    });
+    row(ui, "Low signal", |ui| {
+        ui.add(egui::Slider::new(&mut settings.alarm_signal_dbm, -100..=-60).suffix(" dBm"));
+    });
+    row(ui, "High loss", |ui| {
+        ui.add(egui::Slider::new(&mut settings.alarm_loss_percent, 0..=50).suffix(" %"));
+    });
+    ui.label(theme::caption(
+        "Video lost sounds too. High loss 0 % turns that alarm off.",
+    ));
+
     theme::section(ui, "Recording");
     ui.label(theme::caption(
         "The record button saves the received video, without a new encode, to Movies/OxideFPV.",
@@ -443,6 +491,12 @@ fn settings_content(
         "Frames {} · other {} · FEC recovered {} · lost {} · bad sessions {} · telemetry frames {} · MAVLink packets {} · decoder drops {}",
         w.frames, w.other, w.recovered, w.lost, w.bad_sessions, w.telemetry_frames, s.telemetry.packets, s.video.dropped
     )));
+    if let Some(a) = s.antennas {
+        ui.label(theme::caption(format!(
+            "Antenna A {} dBm, SNR {} dB · antenna B {} dBm, SNR {} dB",
+            a.dbm[0], a.snr[0], a.dbm[1], a.snr[1]
+        )));
+    }
     if let Some(name) = &s.video.decoder {
         ui.label(theme::caption(format!(
             "Decoder {name} ({})",
@@ -512,12 +566,31 @@ fn readouts(ui: &mut egui::Ui, s: &Status, settings: &Settings) {
         used += w;
         used <= available
     };
-    if adapter && fits(76.0) {
-        let (text, color) = match s.wfb.signal {
-            Some(dbm) => (format!("{dbm} dBm"), signal_color(dbm)),
-            None => ("–".into(), theme::muted()),
-        };
-        theme::readout(ui, "Signal", &text, color);
+    if adapter && fits(130.0) {
+        match (s.antennas, s.wfb.signal) {
+            (Some(a), _) => {
+                // Both antennas; the weaker one in caution when it is far below: a broken or badly placed antenna.
+                let weak = |i: usize| {
+                    if a.dbm[1 - i] - a.dbm[i] > ANTENNA_IMBALANCE {
+                        theme::caution()
+                    } else {
+                        theme::text()
+                    }
+                };
+                let (ta, tb) = (format!("A {}", a.dbm[0]), format!("  B {} dBm", a.dbm[1]));
+                let best = if a.dbm[0] >= a.dbm[1] { 0 } else { 1 };
+                let color = |i: usize| if i == best { signal_color(a.best_dbm()) } else { weak(i) };
+                theme::readout_parts(ui, "Signal", &[(&ta, color(0)), (&tb, color(1))]);
+            }
+            (None, Some(dbm)) => theme::readout(ui, "Signal", &format!("{dbm} dBm"), signal_color(dbm)),
+            (None, None) => theme::readout(ui, "Signal", "–", theme::muted()),
+        }
+    }
+    if adapter
+        && let Some(a) = s.antennas
+        && fits(70.0)
+    {
+        theme::readout(ui, "SNR", &format!("{} dB", a.snr[0].max(a.snr[1])), theme::text());
     }
     if adapter && fits(64.0) {
         theme::readout(ui, "Loss", &format!("{:.1} %", s.loss * 100.0), loss_color(s.loss));

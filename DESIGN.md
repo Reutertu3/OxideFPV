@@ -40,6 +40,10 @@ New tokens:
   width takes, in this order: Signal, Loss, Rate, Video, Decode, FEC, Channel.
 - The bar hides 5 s after the last touch while video plays. A tap on the video shows or hides it. It stays while
   there is no video or the settings are open.
+- **Alarms**: ⚠ and the alarm word (LOW SIGNAL, HIGH LOSS, VIDEO LOST) in bold OSD text and the warning colour,
+  centred below the flight mode. They show also when the bar is hidden.
+- **Signal readout**: `A −62  B −65 dBm`. The stronger antenna has the colour of its signal band; the weaker one is
+  `caution` when it is more than 10 dB below the stronger one.
 - **Mini values**: when the bar is hidden, signal, loss, rate, latency and REC show as OSD text at the top left.
 - **Waiting card**: centred, maximum 440 wide, when there is no video. Title, cause, the action (USB access), the
   UDP addresses of the phone, the channel and the key.

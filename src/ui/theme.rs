@@ -416,17 +416,24 @@ pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
 
 /// A caption above its value, as one label: it centres in a row like any other widget.
 pub fn readout(ui: &mut egui::Ui, caption_text: &str, value: &str, color: Color32) {
+    readout_parts(ui, caption_text, &[(value, color)]);
+}
+
+/// A readout whose value has parts in different colours.
+pub fn readout_parts(ui: &mut egui::Ui, caption_text: &str, parts: &[(&str, Color32)]) {
     let mut job = egui::text::LayoutJob::default();
     job.append(
         &format!("{caption_text}\n"),
         0.0,
         egui::TextFormat::simple(FontId::proportional(TYPE_CAPTION), muted()),
     );
-    job.append(
-        value,
-        0.0,
-        egui::TextFormat::simple(FontId::proportional(TYPE_DATA), color),
-    );
+    for (text, color) in parts {
+        job.append(
+            text,
+            0.0,
+            egui::TextFormat::simple(FontId::proportional(TYPE_DATA), *color),
+        );
+    }
     ui.add(egui::Label::new(job).extend());
 }
 

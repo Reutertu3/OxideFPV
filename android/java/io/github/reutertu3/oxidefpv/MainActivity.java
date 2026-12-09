@@ -10,6 +10,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
@@ -17,6 +19,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
 import android.provider.MediaStore;
 import android.view.DisplayCutout;
 import android.view.Gravity;
@@ -62,6 +66,7 @@ public final class MainActivity extends Activity {
     private UsbDevice openDevice;
     private UsbDeviceConnection connection;
     private int videoWidth = 16, videoHeight = 9;
+    private ToneGenerator tone;
 
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override
@@ -376,6 +381,25 @@ public final class MainActivity extends Activity {
             String t = text;
             runOnUiThread(() -> toast(t));
         }, "publish-recording").start();
+    }
+
+    // Link alarms: three short beeps on the alarm stream (audible with media muted) and a vibration pattern.
+
+    void alarm(boolean sound, boolean vibrate) {
+        if (sound) {
+            try {
+                if (tone == null) tone = new ToneGenerator(AudioManager.STREAM_ALARM, 90);
+                tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 600);
+            } catch (RuntimeException e) {
+                tone = null;
+            }
+        }
+        if (vibrate) {
+            Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (v != null && v.hasVibrator()) {
+                v.vibrate(VibrationEffect.createWaveform(new long[] {0, 150, 100, 150, 100, 150}, -1));
+            }
+        }
     }
 
     private void toast(String text) {

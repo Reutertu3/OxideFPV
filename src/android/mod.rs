@@ -89,6 +89,14 @@ fn do_action(a: Action) {
         }
         Action::ToggleRecording => g.decoder.toggle_recording(),
         Action::SettingsChanged => {}
+        Action::Alarm { sound, vibrate } => {
+            log::info!("alarm (sound {sound}, vibration {vibrate})");
+            call_java(
+                "alarm",
+                "(ZZ)V",
+                &[JValue::Bool(u8::from(sound)), JValue::Bool(u8::from(vibrate))],
+            )
+        }
     }
 }
 
