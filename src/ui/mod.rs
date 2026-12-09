@@ -24,6 +24,7 @@ const ANTENNA_IMBALANCE: i8 = 10;
 pub struct Interface {
     alarms: crate::alarm::Monitor,
     settings_open: bool,
+    tab: Tab,
     bar_until: Option<Instant>,
     look: Option<Look>,
     addresses: (Instant, Vec<String>),
@@ -34,6 +35,7 @@ impl Default for Interface {
         Self {
             alarms: crate::alarm::Monitor::default(),
             settings_open: false,
+            tab: Tab::default(),
             bar_until: Some(Instant::now() + BAR_TIME),
             look: None,
             addresses: (Instant::now() - Duration::from_secs(60), Vec::new()),
@@ -343,11 +345,25 @@ impl Interface {
                             }
                         });
                     });
+                    // The tabs stay at the top; only the content of a tab scrolls. On a narrow screen the row of
+                    // tabs scrolls sideways.
+                    egui::ScrollArea::horizontal().id_salt("tabs").show(ui, |ui| {
+                        theme::segmented(ui, &mut self.tab, &TABS);
+                    });
+                    ui.add_space(theme::SPACE_1);
+                    ui.separator();
                     egui::ScrollArea::vertical()
-                        .max_height(height - 2.0 * theme::SPACE_4 - theme::ICON_BUTTON - theme::SPACE_2)
+                        .id_salt(("tab", self.tab as u8))
+                        .max_height(
+                            height
+                                - 2.0 * theme::SPACE_4
+                                - theme::ICON_BUTTON
+                                - theme::CONTROL_HEIGHT
+                                - 4.0 * theme::SPACE_2,
+                        )
                         .show(ui, |ui| {
                             ui.set_width(inner_w);
-                            changed |= settings_content(ui, shared, s, settings, actions);
+                            changed |= settings_content(ui, self.tab, shared, s, settings, actions);
                         });
                 });
             });
@@ -373,15 +389,48 @@ fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
+/// The tabs of the settings panel.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Tab {
+    #[default]
+    Link,
+    Video,
+    Display,
+    Alarms,
+    Uplink,
+    About,
+}
+
+const TABS: [(Tab, &str); 6] = [
+    (Tab::Link, "Link"),
+    (Tab::Video, "Video"),
+    (Tab::Display, "Display"),
+    (Tab::Alarms, "Alarms"),
+    (Tab::Uplink, "Uplink"),
+    (Tab::About, "About"),
+];
+
 fn settings_content(
     ui: &mut egui::Ui,
+    tab: Tab,
     shared: &Shared,
     s: &Status,
     settings: &mut Settings,
     actions: &mut Vec<Action>,
 ) -> bool {
     let before = settings.clone();
-    theme::section(ui, "Link");
+    match tab {
+        Tab::Link => tab_link(ui, shared, s, settings, actions),
+        Tab::Video => tab_video(ui, s, settings),
+        Tab::Display => tab_display(ui, settings),
+        Tab::Alarms => tab_alarms(ui, settings),
+        Tab::Uplink => tab_uplink(ui, s, settings),
+        Tab::About => tab_about(ui, s),
+    }
+    *settings != before
+}
+
+fn tab_link(ui: &mut egui::Ui, shared: &Shared, s: &Status, settings: &mut Settings, actions: &mut Vec<Action>) {
     row(ui, "Channel", |ui| {
         egui::ComboBox::from_id_salt("channel")
             .width(200.0)
@@ -438,7 +487,84 @@ fn settings_content(
             }
         });
     }
+}
 
+fn tab_video(ui: &mut egui::Ui, s: &Status, settings: &mut Settings) {
+    row(ui, "Lost packets", |ui| {
+        theme::segmented(
+            ui,
+            &mut settings.freeze_on_loss,
+            &[(false, "Show picture"), (true, "Freeze")],
+        );
+    });
+    ui.label(theme::caption(
+        "Show picture: the damaged pictures until the next key frame (smears, but motion). Freeze: the last good \
+         picture until the next key frame. A short key frame interval on the camera shortens both.",
+    ));
+    theme::section(ui, "Recording");
+    ui.label(theme::caption(
+        "The record button saves the received video, without a new encode, to Movies/OxideFPV.",
+    ));
+    if let Some(last) = &s.last_recording {
+        ui.label(theme::caption(format!("Last: {last}")));
+    }
+    theme::section(ui, "Decoder");
+    if let Some(name) = &s.video.decoder {
+        ui.label(theme::caption(format!(
+            "Decoder {name} ({})",
+            if s.video.hardware { "hardware" } else { "software" }
+        )));
+    }
+}
+
+fn tab_display(ui: &mut egui::Ui, settings: &mut Settings) {
+    row(ui, "Theme", |ui| {
+        theme::segmented(
+            ui,
+            &mut settings.look,
+            &[(Look::Dark, "Dark"), (Look::Bright, "Bright"), (Look::Glass, "Glass")],
+        );
+    });
+    row(ui, "Size", |ui| {
+        // The new size applies when the finger lifts: a size change under the finger would move the slider. The
+        // value during the drag is kept in the egui memory.
+        let id = ui.scope_id().with("ui_scale");
+        let mut percent = ui
+            .data(|d| d.get_temp::<f32>(id))
+            .unwrap_or((settings.ui_scale * 100.0).round());
+        let r = ui.add(egui::Slider::new(&mut percent, 75.0..=150.0).step_by(5.0).suffix(" %"));
+        if r.dragged() {
+            ui.data_mut(|d| d.insert_temp(id, percent));
+        } else {
+            ui.data_mut(|d| d.remove::<f32>(id));
+            if r.drag_stopped() || r.changed() {
+                settings.ui_scale = percent / 100.0;
+            }
+        }
+    });
+    ui.checkbox(&mut settings.show_stats, "Link and video values");
+    ui.checkbox(&mut settings.show_osd, "Flight values (MAVLink OSD)");
+    ui.checkbox(&mut settings.auto_hide, "Hide the bar during video");
+}
+
+fn tab_alarms(ui: &mut egui::Ui, settings: &mut Settings) {
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut settings.alarm_sound, "Sound");
+        ui.add_space(theme::SPACE_4);
+        ui.checkbox(&mut settings.alarm_vibrate, "Vibration");
+    });
+    row(ui, "Low signal", |ui| {
+        ui.add(egui::Slider::new(&mut settings.alarm_signal_dbm, -100..=-60).suffix(" dBm"));
+    });
+    row(ui, "High loss", |ui| {
+        ui.add(egui::Slider::new(&mut settings.alarm_loss_percent, 0..=50).suffix(" %"));
+    });
+    ui.label(theme::caption(
+        "Video lost sounds too. High loss 0 % turns that alarm off.",
+    ));
+}
+
+fn tab_uplink(ui: &mut egui::Ui, s: &Status, settings: &mut Settings) {
     theme::section(ui, "Adaptive link");
     ui.checkbox(&mut settings.uplink, "Send the link quality to the camera");
     ui.label(theme::caption(
@@ -464,71 +590,9 @@ fn settings_content(
         };
         ui.label(text);
     }
+}
 
-    theme::section(ui, "Display");
-    row(ui, "Theme", |ui| {
-        theme::segmented(
-            ui,
-            &mut settings.look,
-            &[(Look::Dark, "Dark"), (Look::Bright, "Bright"), (Look::Glass, "Glass")],
-        );
-    });
-    row(ui, "Size", |ui| {
-        // The new size applies when the finger lifts: a size change under the finger would move the slider. The
-        // value during the drag is kept in the egui memory.
-        let id = ui.scope_id().with("ui_scale");
-        let mut percent = ui
-            .data(|d| d.get_temp::<f32>(id))
-            .unwrap_or((settings.ui_scale * 100.0).round());
-        let r = ui.add(egui::Slider::new(&mut percent, 75.0..=150.0).step_by(5.0).suffix(" %"));
-        if r.dragged() {
-            ui.data_mut(|d| d.insert_temp(id, percent));
-        } else {
-            ui.data_mut(|d| d.remove::<f32>(id));
-            if r.drag_stopped() || r.changed() {
-                settings.ui_scale = percent / 100.0;
-            }
-        }
-    });
-    row(ui, "Lost packets", |ui| {
-        theme::segmented(
-            ui,
-            &mut settings.freeze_on_loss,
-            &[(false, "Show picture"), (true, "Freeze")],
-        );
-    });
-    ui.label(theme::caption(
-        "Show picture: the damaged pictures until the next key frame (smears, but motion). Freeze: the last good \
-         picture until the next key frame. A short key frame interval on the camera shortens both.",
-    ));
-    ui.checkbox(&mut settings.show_stats, "Link and video values");
-    ui.checkbox(&mut settings.show_osd, "Flight values (MAVLink OSD)");
-    ui.checkbox(&mut settings.auto_hide, "Hide the bar during video");
-
-    theme::section(ui, "Alarms");
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut settings.alarm_sound, "Sound");
-        ui.add_space(theme::SPACE_4);
-        ui.checkbox(&mut settings.alarm_vibrate, "Vibration");
-    });
-    row(ui, "Low signal", |ui| {
-        ui.add(egui::Slider::new(&mut settings.alarm_signal_dbm, -100..=-60).suffix(" dBm"));
-    });
-    row(ui, "High loss", |ui| {
-        ui.add(egui::Slider::new(&mut settings.alarm_loss_percent, 0..=50).suffix(" %"));
-    });
-    ui.label(theme::caption(
-        "Video lost sounds too. High loss 0 % turns that alarm off.",
-    ));
-
-    theme::section(ui, "Recording");
-    ui.label(theme::caption(
-        "The record button saves the received video, without a new encode, to Movies/OxideFPV.",
-    ));
-    if let Some(last) = &s.last_recording {
-        ui.label(theme::caption(format!("Last: {last}")));
-    }
-
+fn tab_about(ui: &mut egui::Ui, s: &Status) {
     theme::section(ui, "Link values");
     let w = &s.wfb;
     ui.label(theme::caption(format!(
@@ -549,23 +613,14 @@ fn settings_content(
             a.dbm[0], a.snr[0], a.dbm[1], a.snr[1]
         )));
     }
-    if let Some(name) = &s.video.decoder {
-        ui.label(theme::caption(format!(
-            "Decoder {name} ({})",
-            if s.video.hardware { "hardware" } else { "software" }
-        )));
-    }
     if let Some(from) = &s.udp_from {
         ui.label(theme::caption(format!("UDP video from {from}")));
     }
-
     theme::section(ui, "About");
     ui.label(theme::caption(format!(
         "OxideFPV {} · Apache-2.0 or GPL-3.0 · RTL8812AU driver: port of rtw88 (BSD-3-Clause) · firmware: linux-firmware · B612 font (OFL)",
         env!("CARGO_PKG_VERSION")
     )));
-    let _ = shared;
-    *settings != before
 }
 
 /// The channel survey: start, progress and the ranked channels, each with a button to use it.

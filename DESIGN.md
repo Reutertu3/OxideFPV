@@ -47,6 +47,9 @@ New tokens:
 - **Mini values**: when the bar is hidden, signal, loss, rate, latency and REC show as OSD text at the top left.
 - **Waiting card**: centred, maximum 440 wide, when there is no video. Title, cause, the action (USB access), the
   UDP addresses of the phone, the channel and the key.
+- **Settings panel**: `SETTINGS_WIDTH`, centred below the bar. A row of tabs (segmented buttons) stays at the top:
+  Link, Video, Display, Alarms, Uplink, About. Only the content of the tab scrolls. On a narrow screen the row of
+  tabs scrolls sideways. The panel keeps the last tab while the app runs.
 - **OSD**: centre mark and horizon (4 points per degree of pitch, ±30°), mode and arm state centred below the bar,
   battery at the bottom left, position values at the bottom right, messages at the bottom centre for 10 s.
 
