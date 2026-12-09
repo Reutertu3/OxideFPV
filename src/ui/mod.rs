@@ -458,6 +458,17 @@ fn settings_content(
             }
         }
     });
+    row(ui, "Lost packets", |ui| {
+        theme::segmented(
+            ui,
+            &mut settings.freeze_on_loss,
+            &[(false, "Show picture"), (true, "Freeze")],
+        );
+    });
+    ui.label(theme::caption(
+        "Show picture: the damaged pictures until the next key frame (smears, but motion). Freeze: the last good \
+         picture until the next key frame. A short key frame interval on the camera shortens both.",
+    ));
     ui.checkbox(&mut settings.show_stats, "Link and video values");
     ui.checkbox(&mut settings.show_osd, "Flight values (MAVLink OSD)");
     ui.checkbox(&mut settings.auto_hide, "Hide the bar during video");
@@ -489,8 +500,16 @@ fn settings_content(
     theme::section(ui, "Link values");
     let w = &s.wfb;
     ui.label(theme::caption(format!(
-        "Frames {} · other {} · FEC recovered {} · lost {} · bad sessions {} · telemetry frames {} · MAVLink packets {} · decoder drops {}",
-        w.frames, w.other, w.recovered, w.lost, w.bad_sessions, w.telemetry_frames, s.telemetry.packets, s.video.dropped
+        "Frames {} · other {} · FEC recovered {} · lost {} · bad sessions {} · telemetry frames {} · MAVLink packets {} · decoder drops {} · damaged pictures {}",
+        w.frames,
+        w.other,
+        w.recovered,
+        w.lost,
+        w.bad_sessions,
+        w.telemetry_frames,
+        s.telemetry.packets,
+        s.video.dropped,
+        s.video.damaged
     )));
     if let Some(a) = s.antennas {
         ui.label(theme::caption(format!(
@@ -882,6 +901,9 @@ fn mini_stats(p: &Painter, screen: egui::Rect, s: &Status) {
     if let Some(started) = s.recording {
         let t = started.elapsed().as_secs();
         put(format!("REC {:02}:{:02}", t / 60, t % 60), theme::DARK.warning);
+    }
+    if s.video.frozen {
+        put("FROZEN".into(), theme::DARK.caution);
     }
 }
 

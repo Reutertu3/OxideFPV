@@ -39,6 +39,8 @@ pub struct Settings {
     pub auto_hide: bool,
     /// Size of the interface relative to the system density.
     pub ui_scale: f32,
+    /// After lost packets, keep the last good picture until the next key frame, in place of showing damaged ones.
+    pub freeze_on_loss: bool,
     pub alarm_sound: bool,
     pub alarm_vibrate: bool,
     /// Low signal alarm below this mean signal of the stronger antenna.
@@ -59,6 +61,7 @@ impl Default for Settings {
             udp_port: 5600,
             auto_hide: true,
             ui_scale: 1.0,
+            freeze_on_loss: false,
             alarm_sound: true,
             alarm_vibrate: true,
             alarm_signal_dbm: -85,

@@ -12,7 +12,8 @@ use crate::wfb;
 
 /// Takes the access units of the video. The Android build gives them to MediaCodec.
 pub trait VideoSink: Send + Sync {
-    fn push(&self, codec: Codec, unit: Vec<u8>, received: Instant);
+    /// `damaged`: packets were lost before or in this unit (`Depacketizer::damaged`).
+    fn push(&self, codec: Codec, unit: Vec<u8>, received: Instant, damaged: bool);
 }
 
 /// The state of the USB adapter.
@@ -43,6 +44,10 @@ pub struct VideoStats {
     pub last_frame: Option<Instant>,
     /// Access units dropped before the decoder (the decoder was slower than the stream).
     pub dropped: u64,
+    /// Access units with lost packets before or in them.
+    pub damaged: u64,
+    /// Freeze mode: the picture stays until the next key frame.
+    pub frozen: bool,
 }
 
 #[derive(Clone, Debug, Default)]

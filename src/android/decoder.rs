@@ -30,6 +30,7 @@ struct Unit {
     codec: Codec,
     data: Vec<u8>,
     received: Instant,
+    damaged: bool,
 }
 
 /// The receive time base of the presentation times.
@@ -145,11 +146,24 @@ impl Decoder {
             }
 
             let key = is_keyframe(unit.codec, &unit.data);
+            if unit.damaged {
+                let freeze = self.shared.settings().freeze_on_loss;
+                self.shared.update(|s| {
+                    s.video.damaged += 1;
+                    s.video.frozen |= freeze;
+                });
+                if freeze {
+                    // Also a damaged key frame: its first packets can be the lost ones.
+                    self.resync.store(true, Ordering::Relaxed);
+                    continue;
+                }
+            }
             if self.resync.load(Ordering::Relaxed) {
                 if !key {
                     continue;
                 }
                 self.resync.store(false, Ordering::Relaxed);
+                self.shared.update(|s| s.video.frozen = false);
             }
             let params = if key {
                 parameter_sets(unit.codec, &unit.data)
@@ -190,11 +204,12 @@ impl Decoder {
 }
 
 impl VideoSink for Decoder {
-    fn push(&self, codec: Codec, unit: Vec<u8>, received: Instant) {
+    fn push(&self, codec: Codec, unit: Vec<u8>, received: Instant, damaged: bool) {
         match self.tx.try_send(Unit {
             codec,
             data: unit,
             received,
+            damaged,
         }) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {

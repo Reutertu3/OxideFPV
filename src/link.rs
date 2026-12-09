@@ -159,7 +159,7 @@ fn run_adapter(
                     window.packets += 1;
                     window.bytes += rtp.len() as u64;
                     if let Some((codec, unit)) = depacketizer.push(rtp) {
-                        sink.push(codec, unit, Instant::now());
+                        sink.push(codec, unit, Instant::now(), depacketizer.damaged());
                     }
                 });
             }
@@ -322,7 +322,7 @@ pub fn start_udp_video(shared: Arc<Shared>, port: u16, sink: Arc<dyn VideoSink>)
                         log::info!("UDP video from {addr}");
                     }
                     if let Some((codec, unit)) = depacketizer.push(&buf[..n]) {
-                        sink.push(codec, unit, Instant::now());
+                        sink.push(codec, unit, Instant::now(), depacketizer.damaged());
                     }
                 }
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}

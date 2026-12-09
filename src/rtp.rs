@@ -31,6 +31,9 @@ pub struct Depacketizer {
     frame: Vec<u8>,
     fragment: Option<Vec<u8>>,
     next_seq: Option<u16>,
+    /// A sequence gap since the last access unit.
+    gap: bool,
+    damaged: bool,
 }
 
 impl Depacketizer {
@@ -40,6 +43,7 @@ impl Depacketizer {
         let seq = u16::from_be_bytes([packet[2], packet[3]]);
         if self.next_seq.is_some_and(|next| next != seq) {
             self.fragment = None;
+            self.gap = true;
         }
         self.next_seq = Some(seq.wrapping_add(1));
 
@@ -56,7 +60,17 @@ impl Depacketizer {
             Codec::H265 => self.h265(payload),
         }
         let marker = packet[1] & 0x80 != 0;
-        (marker && !self.frame.is_empty()).then(|| (codec, std::mem::take(&mut self.frame)))
+        if !marker || self.frame.is_empty() {
+            return None;
+        }
+        self.damaged = std::mem::take(&mut self.gap);
+        Some((codec, std::mem::take(&mut self.frame)))
+    }
+
+    /// True when packets were lost since the access unit before the last one: the last one lacks data, or refers
+    /// to a picture that the decoder did not get.
+    pub fn damaged(&self) -> bool {
+        self.damaged
     }
 
     fn h264(&mut self, payload: &[u8]) {
@@ -157,6 +171,18 @@ mod tests {
         d.push(&rtp(1, false, &[0x7c, 0x85, 1, 2]));
         d.push(&rtp(3, true, &[0x7c, 0x45, 3, 4]));
         assert!(d.frame.is_empty());
+    }
+
+    #[test]
+    fn a_gap_marks_the_next_unit_as_damaged() {
+        let mut d = Depacketizer::default();
+        d.push(&rtp(1, true, &[0x7c, 0xc5, 9]));
+        assert!(!d.damaged());
+        // Packet 2 is lost: unit 3 lacks nothing itself, but follows a lost one.
+        assert!(d.push(&rtp(3, true, &[0x7c, 0xc5, 9])).is_some());
+        assert!(d.damaged());
+        d.push(&rtp(4, true, &[0x7c, 0xc5, 9]));
+        assert!(!d.damaged());
     }
 
     #[test]
