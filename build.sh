@@ -10,6 +10,9 @@
 # Needs: rustup targets aarch64-linux-android and armv7-linux-androideabi, Android SDK with build-tools and a
 # platform, the NDK, a JDK 17. ANDROID_HOME, ANDROID_NDK_HOME and JAVA_HOME select them; else the newest one in
 # ~/Android/Sdk and ~/.local/opt/jdk-17* is used.
+#
+# Signing: ~/.android/debug.keystore (made when missing), or OXIDEFPV_KEYSTORE with OXIDEFPV_KEYSTORE_PASS,
+# OXIDEFPV_KEY_ALIAS and OXIDEFPV_KEY_PASS (default: the keystore password).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -94,7 +97,9 @@ if [ ! -f "$KEYSTORE" ]; then
     keytool -genkeypair -keystore "$KEYSTORE" -storepass android -keypass android -alias androiddebugkey \
         -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null
 fi
-"$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:"${OXIDEFPV_KEYSTORE_PASS:-android}" \
+STORE_PASS=${OXIDEFPV_KEYSTORE_PASS:-android}
+"$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:"$STORE_PASS" \
+    --ks-key-alias "${OXIDEFPV_KEY_ALIAS:-androiddebugkey}" --key-pass pass:"${OXIDEFPV_KEY_PASS:-$STORE_PASS}" \
     --out "$OUT/OxideFPV.apk" "$STAGE/aligned.apk"
 "$BUILD_TOOLS/apksigner" verify "$OUT/OxideFPV.apk"
 ls -l "$OUT/OxideFPV.apk"
