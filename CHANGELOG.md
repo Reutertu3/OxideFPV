@@ -3,6 +3,25 @@
 The release workflow puts the section of a version into its GitHub release. Write a new section before you tag a
 release. The text follows ASD-STE100 (Simplified Technical English).
 
+## [0.1.1] - 2026-12-10
+
+### Interface
+
+- Settings in tabs: Link, Video, Display, Alarms, Uplink, About. Only the content of a tab scrolls.
+- The bar can be at the top, at the left, at the right, or on both sides (link values left, video values and
+  buttons right).
+- Three bar modes: Auto-hide (as before), Always over the video, or Beside the video. Beside gives the bar its own
+  space and the video fits into the rest of the screen; side bars use the black areas beside a 16:9 picture on a
+  wide phone.
+- The mini values (signal, loss, rate, latency while the bar is hidden) go to a corner of your choice, or off.
+  In a bottom corner, the OSD block of that corner goes up above them.
+- The OSD stays out of the bars, and on the picture when the bars are beside it.
+- After Back closes the settings, an auto-hide bar stays for 5 s.
+
+### Compatibility
+
+- Settings of 0.1.0 are kept. A bar that did not hide in 0.1.0 is now "Always".
+
 ## [0.1.0] - 2026-12-10
 
 First prototype. The link with a real adapter and camera is not tested yet; refer to "Tests" below.
