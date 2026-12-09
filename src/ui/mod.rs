@@ -13,7 +13,7 @@ use egui::{
 use crate::app::{Action, Adapter, Shared, Status};
 use crate::mavlink::{Severity, Telemetry};
 use crate::rtp::Codec;
-use crate::settings::{BarMode, BarPosition, CHANNELS, Settings, frequency_mhz};
+use crate::settings::{BarMode, BarPosition, CHANNELS, Corner, Settings, frequency_mhz};
 use layout::Edge;
 use theme::{Icon, Look};
 
@@ -158,11 +158,19 @@ impl Interface {
         }
 
         let painter = ctx.layer_painter(LayerId::new(Order::Background, Id::unique("osd")));
+        // The mini values first: the OSD block in the same bottom corner goes up above them.
+        let mini = if bar_visible || settings.mini_corner == Corner::Off {
+            None
+        } else {
+            Some(mini_stats(&painter, scr.osd, settings.mini_corner, &status))
+        };
+        let lift = |corner: Corner| match mini {
+            Some(r) if settings.mini_corner == corner => r.height() + theme::SPACE_2,
+            _ => 0.0,
+        };
         if settings.show_osd {
-            osd(&painter, scr.osd, scr.picture.center(), &status.telemetry, now);
-        }
-        if !bar_visible && settings.show_stats {
-            mini_stats(&painter, scr.osd, &status);
+            let lifts = [lift(Corner::BottomLeft), lift(Corner::BottomRight)];
+            osd(&painter, scr.osd, lifts, scr.picture.center(), &status.telemetry, now);
         }
         messages(&painter, scr.osd, &status.telemetry, now, ctx);
 
@@ -676,7 +684,27 @@ fn tab_display(ui: &mut egui::Ui, settings: &mut Settings) {
             }
         }
     });
-    ui.checkbox(&mut settings.show_stats, "Link and video values");
+    ui.checkbox(&mut settings.show_stats, "Link and video values in the bar");
+    row(ui, "Mini values", |ui| {
+        egui::ComboBox::from_id_salt("mini_corner")
+            .width(200.0)
+            .selected_text(corner_name(settings.mini_corner))
+            .show_ui(ui, |ui| {
+                for c in [
+                    Corner::Off,
+                    Corner::TopLeft,
+                    Corner::TopRight,
+                    Corner::BottomLeft,
+                    Corner::BottomRight,
+                ] {
+                    ui.selectable_value(&mut settings.mini_corner, c, corner_name(c));
+                }
+            });
+    });
+    ui.label(theme::caption(
+        "Signal, loss, rate and latency in one line while the bar is hidden. Select the corner that the OSD of the \
+         camera leaves free.",
+    ));
     ui.checkbox(&mut settings.show_osd, "Flight values (MAVLink OSD)");
     theme::section(ui, "Bar");
     row(ui, "Position", |ui| {
@@ -857,6 +885,16 @@ fn survey_ui(ui: &mut egui::Ui, shared: &Shared, s: &Status, settings: &mut Sett
                 ui.end_row();
             }
         });
+}
+
+fn corner_name(c: Corner) -> &'static str {
+    match c {
+        Corner::Off => "Off",
+        Corner::TopLeft => "Top left",
+        Corner::TopRight => "Top right",
+        Corner::BottomLeft => "Bottom left",
+        Corner::BottomRight => "Bottom right",
+    }
 }
 
 fn state_chip(s: &Status) -> (&'static str, Color32) {
@@ -1135,7 +1173,8 @@ fn osd_line(p: &Painter, a: Pos2, b: Pos2, color: Color32) {
 
 /// The flight values: horizon, mode, battery, position. Only the values that the telemetry gave.
 /// `area`: where the texts go; `c`: the centre of the picture, for the horizon.
-fn osd(p: &Painter, area: Rect, c: Pos2, t: &Telemetry, now: Instant) {
+/// `lifts`: the space above the bottom of `area` that the mini values take, left and right.
+fn osd(p: &Painter, area: Rect, lifts: [f32; 2], c: Pos2, t: &Telemetry, now: Instant) {
     let fresh = t.last.is_some_and(|l| now - l < Duration::from_secs(3));
     if t.last.is_none() {
         return;
@@ -1208,7 +1247,7 @@ fn osd(p: &Painter, area: Rect, c: Pos2, t: &Telemetry, now: Instant) {
     if let Some(r) = t.remaining {
         lines.push(format!("{r} %"));
     }
-    let mut yb = screen.bottom() - edge;
+    let mut yb = screen.bottom() - edge - lifts[0];
     for line in lines.iter().rev() {
         let r = osd_text(
             p,
@@ -1244,7 +1283,7 @@ fn osd(p: &Painter, area: Rect, c: Pos2, t: &Telemetry, now: Instant) {
     if let Some(th) = t.throttle {
         right.push(format!("THR {th} %"));
     }
-    let mut yr = screen.bottom() - edge;
+    let mut yr = screen.bottom() - edge - lifts[1];
     for line in right.iter().rev() {
         let r = osd_text(
             p,
@@ -1258,43 +1297,64 @@ fn osd(p: &Painter, area: Rect, c: Pos2, t: &Telemetry, now: Instant) {
     }
 }
 
-/// The link quality in one line, top left, when the bar is hidden.
-fn mini_stats(p: &Painter, area: Rect, s: &Status) {
+/// The link quality in one line in a corner, while the bar is hidden. Returns the rectangle that it takes.
+fn mini_stats(p: &Painter, area: Rect, corner: Corner, s: &Status) -> Rect {
+    // The same distance from the edges as the OSD blocks.
+    let area = area.shrink(theme::SPACE_2);
     let font = FontId::proportional(theme::TYPE_CAPTION + 1.0);
-    let mut x = area.left();
-    let y = area.top();
-    let mut put = |text: String, color: Color32| {
-        let r = osd_text(p, pos2(x, y), Align2::LEFT_TOP, &text, font.clone(), color);
-        x = r.right() + theme::SPACE_3;
-    };
+    let mut items: Vec<(String, Color32)> = Vec::new();
     if let Some(dbm) = s.wfb.signal {
-        put(format!("{dbm} dBm"), signal_color_osd(dbm));
+        items.push((format!("{dbm} dBm"), signal_color_osd(dbm)));
     }
     if matches!(s.adapter, Adapter::Running(_)) {
-        put(
-            format!("{:.1} %", s.loss * 100.0),
-            if s.loss > 0.10 { theme::DARK.warning } else { OSD_WHITE },
-        );
+        let color = if s.loss > 0.10 { theme::DARK.warning } else { OSD_WHITE };
+        items.push((format!("{:.1} %", s.loss * 100.0), color));
     }
-    put(format!("{:.1} Mbit/s", s.mbps), OSD_WHITE);
-    put(format!("{:.0} ms", s.video.latency_ms), OSD_WHITE);
+    items.push((format!("{:.1} Mbit/s", s.mbps), OSD_WHITE));
+    items.push((format!("{:.0} ms", s.video.latency_ms), OSD_WHITE));
     if let Some(started) = s.recording {
         let t = started.elapsed().as_secs();
-        put(format!("REC {:02}:{:02}", t / 60, t % 60), theme::DARK.warning);
+        items.push((format!("REC {:02}:{:02}", t / 60, t % 60), theme::DARK.warning));
     }
     if s.video.frozen {
-        put("FROZEN".into(), theme::DARK.caution);
+        items.push(("FROZEN".into(), theme::DARK.caution));
     }
     if let Some((word, critical)) = thermal(s) {
-        put(
-            word.into(),
-            if critical {
-                theme::DARK.warning
-            } else {
-                theme::DARK.caution
-            },
-        );
+        let color = if critical {
+            theme::DARK.warning
+        } else {
+            theme::DARK.caution
+        };
+        items.push((word.into(), color));
     }
+
+    let right = matches!(corner, Corner::TopRight | Corner::BottomRight);
+    let bottom = matches!(corner, Corner::BottomLeft | Corner::BottomRight);
+    let (mut x, y) = (
+        if right { area.right() } else { area.left() },
+        if bottom { area.bottom() } else { area.top() },
+    );
+    let anchor = match (right, bottom) {
+        (false, false) => Align2::LEFT_TOP,
+        (true, false) => Align2::RIGHT_TOP,
+        (false, true) => Align2::LEFT_BOTTOM,
+        (true, true) => Align2::RIGHT_BOTTOM,
+    };
+    // From the corner inwards: on the right side the last value is the outer one, so the order reads the same.
+    if right {
+        items.reverse();
+    }
+    let mut used = Rect::NOTHING;
+    for (text, color) in items {
+        let r = osd_text(p, pos2(x, y), anchor, &text, font.clone(), color);
+        used = used.union(r);
+        x = if right {
+            r.left() - theme::SPACE_3
+        } else {
+            r.right() + theme::SPACE_3
+        };
+    }
+    used
 }
 
 /// The phone is hot: Android throttles the processor, and the decoder can fall behind.

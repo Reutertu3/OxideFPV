@@ -42,6 +42,17 @@ pub enum BarMode {
     Beside,
 }
 
+/// Where the mini values (signal, loss, rate, latency) go while the bar is hidden.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Corner {
+    Off,
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -59,6 +70,7 @@ pub struct Settings {
     /// Receive RTP on this UDP port too (a camera on the Wi-Fi network of the phone).
     pub udp_port: u16,
     pub bar_position: BarPosition,
+    pub mini_corner: Corner,
     pub bar_mode: BarMode,
     /// Settings of 0.1.0: false selected a bar that stays. Read once into `bar_mode`, not written.
     #[serde(skip_serializing)]
@@ -90,6 +102,7 @@ impl Default for Settings {
             show_osd: true,
             udp_port: 5600,
             bar_position: BarPosition::Top,
+            mini_corner: Corner::TopLeft,
             bar_mode: BarMode::AutoHide,
             auto_hide: true,
             ui_scale: 1.0,

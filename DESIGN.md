@@ -53,7 +53,9 @@ New tokens:
   centred below the flight mode. They show also when the bar is hidden.
 - **Signal readout**: `A −62  B −65 dBm`. The stronger antenna has the colour of its signal band; the weaker one is
   `caution` when it is more than 10 dB below the stronger one.
-- **Mini values**: when the bar is hidden, signal, loss, rate, latency and REC show as OSD text at the top left.
+- **Mini values**: when the bar is hidden, signal, loss, rate, latency, REC, FROZEN and the phone heat show as one
+  line of OSD text in a corner (Settings, Display: Off, top left by default, top right, bottom left, bottom
+  right), at the margin of the OSD blocks. In a bottom corner the OSD block of that corner goes up above them.
 - **Waiting card**: centred, maximum 440 wide, when there is no video. Title, cause, the action (USB access), the
   UDP addresses of the phone, the channel and the key.
 - **Settings panel**: `SETTINGS_WIDTH`, centred below the bar. A row of tabs (segmented buttons) stays at the top:
