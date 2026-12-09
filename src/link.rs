@@ -13,7 +13,8 @@ use crate::app::{Adapter, Shared, VideoSink};
 use crate::mavlink;
 use crate::rtl8812au::{Receiver, Rx};
 use crate::rtp::Depacketizer;
-use crate::settings::untune;
+use crate::settings::{CHANNELS, untune};
+use crate::survey::{ChannelResult, DWELL_MS, Survey};
 use crate::wfb::{Aggregator, OPENIPC_CHANNEL, OPENIPC_TELEMETRY, Stats};
 
 const POLL: Duration = Duration::from_millis(100);
@@ -125,6 +126,11 @@ fn run_adapter(
         let (Some(video), Some(telemetry)) = (video.as_mut(), telemetry.as_mut()) else {
             return Err("The key is not a gs.key of wfb-ng.".into());
         };
+        if shared.survey_request.swap(false, Ordering::Relaxed) {
+            survey(shared, &mut adapter, stop)?;
+            // Tune back below, also when the tuning did not change.
+            tuning = u16::MAX;
+        }
         let now_tuning = shared.tuning.load(Ordering::Relaxed);
         if now_tuning != tuning {
             tuning = now_tuning;
@@ -206,6 +212,51 @@ fn run_adapter(
 }
 
 /// The values of one second.
+/// Measures each channel (see `crate::survey`). The video stops for the time of the survey.
+fn survey(shared: &Shared, adapter: &mut Receiver, stop: &AtomicBool) -> Result<(), String> {
+    log::info!("channel survey");
+    let dwell = Duration::from_millis(DWELL_MS);
+    let mut results = Vec::new();
+    shared.update(|s| s.survey = Some(Survey::default()));
+    for (i, &channel) in CHANNELS.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        shared.update(|s| {
+            if let Some(survey) = &mut s.survey {
+                survey.progress = Some((channel, i));
+            }
+        });
+        let (mut frames, mut strongest, mut camera) = (0u32, None::<i8>, false);
+        let false_alarms = adapter.survey(channel, dwell, &mut |frame, rx| {
+            if frame.get(10..15) == Some(&[0x57, 0x42, 0x75, 0x05, 0xd6][..]) {
+                camera = true;
+            } else {
+                frames += 1;
+                if let Some(rx) = rx {
+                    strongest = Some(strongest.map_or(rx.best_dbm(), |s| s.max(rx.best_dbm())));
+                }
+            }
+        })?;
+        let secs = dwell.as_secs_f32();
+        results.push(ChannelResult {
+            channel,
+            false_alarms_per_s: false_alarms as f32 / secs,
+            frames_per_s: frames as f32 / secs,
+            strongest_dbm: strongest,
+            camera,
+        });
+    }
+    log::info!("channel survey done: {} channels", results.len());
+    shared.update(|s| {
+        s.survey = Some(Survey {
+            progress: None,
+            results,
+        })
+    });
+    Ok(())
+}
+
 #[derive(Default)]
 struct Window {
     packets: u64,

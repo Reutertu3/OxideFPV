@@ -11,6 +11,7 @@ pub mod mavlink;
 pub mod rtl8812au;
 pub mod rtp;
 pub mod settings;
+pub mod survey;
 pub mod ui;
 pub mod wfb;
 

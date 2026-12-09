@@ -1,7 +1,7 @@
 //! The state that the link, video and interface threads share.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -68,6 +68,8 @@ pub struct Status {
     pub recording: Option<Instant>,
     pub last_recording: Option<String>,
     pub key_error: Option<String>,
+    /// The last channel survey, or the one that runs.
+    pub survey: Option<crate::survey::Survey>,
 }
 
 /// What the interface asks the platform to do.
@@ -98,6 +100,8 @@ pub struct Shared {
     pub tuning: AtomicU16,
     /// Goes up when the key changes: the link makes new aggregators.
     pub key_generation: AtomicU64,
+    /// The interface asks the link thread for a channel survey.
+    pub survey_request: AtomicBool,
     wake: Mutex<Option<Wake>>,
 }
 
@@ -111,6 +115,7 @@ impl Shared {
             settings: Mutex::new(settings),
             status: Mutex::new(Status::default()),
             key_generation: AtomicU64::new(0),
+            survey_request: AtomicBool::new(false),
             wake: Mutex::new(None),
         }
     }

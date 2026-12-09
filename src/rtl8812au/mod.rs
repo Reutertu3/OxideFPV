@@ -331,6 +331,33 @@ impl Receiver {
         Ok(receiver)
     }
 
+    /// Listens on `channel` (20 MHz) for `dwell` at the lowest gain index and gives the false alarms of that time:
+    /// a measure of the noise and the non-Wi-Fi energy on the channel. The frames still go to `frame`. The dynamic
+    /// gain does not run, so each channel is measured at the same sensitivity. [`Self::set_channel`] ends the survey.
+    pub fn survey(
+        &mut self,
+        channel: u8,
+        dwell: Duration,
+        frame: &mut dyn FnMut(&[u8], Option<Rx>),
+    ) -> Result<u32, String> {
+        self.chip.set_channel(channel, false)?;
+        self.chip.write_igi(DIG_MIN)?;
+        self.dig = (Instant::now(), DIG_MIN);
+        self.chip.false_alarms()?;
+        let start = Instant::now();
+        while let Some(left) = dwell.checked_sub(start.elapsed()) {
+            if let Some(done) = self.endpoint.wait_next_complete(left) {
+                done.status.map_err(|e| format!("The adapter stopped: {e}"))?;
+                frames(&done.buffer, frame);
+                self.endpoint.submit(done.buffer);
+            }
+        }
+        let count = self.chip.false_alarms()?;
+        // The dynamic gain starts again from its lowest value after the survey.
+        self.dig = (Instant::now(), DIG_MIN);
+        Ok(count)
+    }
+
     /// Tunes to another channel without a new setup.
     pub fn set_channel(&mut self, channel: u8, wide: bool) -> Result<(), String> {
         let center = if wide { channel + 2 } else { channel };

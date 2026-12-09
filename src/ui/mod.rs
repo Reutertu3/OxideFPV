@@ -390,6 +390,7 @@ fn settings_content(
                 }
             });
     });
+    survey_ui(ui, shared, s, settings);
     row(ui, "Width", |ui| {
         theme::segmented(ui, &mut settings.wide, &[(false, "20 MHz"), (true, "40 MHz")]);
     });
@@ -514,6 +515,80 @@ fn settings_content(
     )));
     let _ = shared;
     *settings != before
+}
+
+/// The channel survey: start, progress and the ranked channels, each with a button to use it.
+fn survey_ui(ui: &mut egui::Ui, shared: &Shared, s: &Status, settings: &mut Settings) {
+    let running = s.survey.as_ref().is_some_and(|v| v.progress.is_some());
+    if let Some((channel, i)) = s.survey.as_ref().and_then(|v| v.progress) {
+        let total = crate::survey::Survey::total();
+        ui.horizontal(|ui| {
+            ui.add_space(theme::LABEL_COLUMN + theme::SPACE_2);
+            ui.vertical(|ui| {
+                ui.label(theme::caption(format!(
+                    "Survey: channel {channel} ({} of {total})",
+                    i + 1
+                )));
+                ui.add(
+                    egui::ProgressBar::new(i as f32 / total as f32)
+                        .desired_width(240.0)
+                        .corner_radius(theme::RADIUS_CONTROL)
+                        .fill(theme::command_fill()),
+                );
+            });
+        });
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        return;
+    }
+    if matches!(s.adapter, Adapter::Running(_)) && !running {
+        ui.horizontal(|ui| {
+            ui.add_space(theme::LABEL_COLUMN + theme::SPACE_2);
+            if ui
+                .button("Channel survey")
+                .on_hover_text("Listens on each channel for a quarter second. The video stops for about 10 s.")
+                .clicked()
+            {
+                shared.survey_request.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            ui.label(theme::caption("Video stops ~10 s"));
+        });
+    }
+    let Some(survey) = &s.survey else { return };
+    if survey.results.is_empty() {
+        return;
+    }
+    if let Some(c) = survey.camera_channel() {
+        ui.label(RichText::new(format!("Camera found on channel {c}.")).color(theme::engaged()));
+    }
+    ui.label(theme::caption(
+        "Quietest first. Noise: false alarms/s. Traffic: frames/s of other networks. Set the camera to the same channel.",
+    ));
+    egui::Grid::new("survey")
+        .num_columns(5)
+        .spacing([theme::SPACE_4, theme::SPACE_1])
+        .show(ui, |ui| {
+            for h in ["Channel", "Noise", "Traffic", "Strongest", ""] {
+                ui.label(theme::caption(h));
+            }
+            ui.end_row();
+            for r in survey.ranked().iter().take(8) {
+                let mut name = format!("{} · {} MHz", r.channel, frequency_mhz(r.channel));
+                if r.camera {
+                    name += " · camera";
+                }
+                let color = if r.camera { theme::engaged() } else { theme::text() };
+                ui.label(theme::data(name).color(color));
+                ui.label(theme::data(format!("{:.0}", r.false_alarms_per_s)));
+                ui.label(theme::data(format!("{:.0}", r.frames_per_s)));
+                ui.label(theme::data(r.strongest_dbm.map_or("–".into(), |d| format!("{d} dBm"))));
+                if settings.channel == r.channel {
+                    ui.label(theme::caption("in use"));
+                } else if ui.button("Use").clicked() {
+                    settings.channel = r.channel;
+                }
+                ui.end_row();
+            }
+        });
 }
 
 fn state_chip(s: &Status) -> (&'static str, Color32) {
