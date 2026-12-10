@@ -24,6 +24,7 @@ import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.MediaStore;
+import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -108,6 +109,21 @@ public final class MainActivity extends Activity {
                     : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             window.setAttributes(lp);
         }
+
+        // The highest refresh rate at the current resolution: some phones give an app 60 Hz unless it asks. Scrolling
+        // is then smooth on 90 and 120 Hz displays.
+        Display.Mode current = display().getMode();
+        Display.Mode best = current;
+        for (Display.Mode m : display().getSupportedModes()) {
+            if (m.getPhysicalWidth() == current.getPhysicalWidth()
+                    && m.getPhysicalHeight() == current.getPhysicalHeight()
+                    && m.getRefreshRate() > best.getRefreshRate()) {
+                best = m;
+            }
+        }
+        WindowManager.LayoutParams modeLp = window.getAttributes();
+        modeLp.preferredDisplayModeId = best.getModeId();
+        window.setAttributes(modeLp);
 
         // Constant clock speeds over a long flight, in place of a fast start and throttling later.
         PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -236,6 +252,11 @@ public final class MainActivity extends Activity {
         if (!Native.back()) super.onBackPressed();
     }
 
+    @SuppressWarnings("deprecation")
+    private Display display() {
+        return Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay();
+    }
+
     private void hideSystemBars() {
         View decor = getWindow().getDecorView();
         if (Build.VERSION.SDK_INT >= 30) {
@@ -268,7 +289,7 @@ public final class MainActivity extends Activity {
                 l = c.getSafeInsetLeft(); t = c.getSafeInsetTop(); r = c.getSafeInsetRight(); b = c.getSafeInsetBottom();
             }
         }
-        Native.metrics(getResources().getDisplayMetrics().density, l, t, r, b);
+        Native.metrics(getResources().getDisplayMetrics().density, l, t, r, b, display().getRefreshRate());
     }
 
     // Video size: the video surface keeps the aspect ratio of the picture, centred.

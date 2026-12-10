@@ -21,7 +21,7 @@ final class Native {
     /** action: 0 down, 1 up, 2 move, 3 cancel. Position in pixels. */
     static native void touch(int action, float x, float y);
 
-    static native void metrics(float density, int left, int top, int right, int bottom);
+    static native void metrics(float density, int left, int top, int right, int bottom, float refresh);
 
     /** Returns true when the interface used the back key (it closed a panel). */
     static native boolean back();

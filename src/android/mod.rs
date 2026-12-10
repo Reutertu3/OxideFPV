@@ -217,10 +217,15 @@ pub extern "system" fn Java_io_github_reutertu3_oxidefpv_Native_metrics(
     top: jint,
     right: jint,
     bottom: jint,
+    refresh: jfloat,
 ) {
     if let Some(g) = global() {
         let insets = [left as f32, top as f32, right as f32, bottom as f32];
-        let _ = g.ui.send(Msg::Metrics { density, insets });
+        let _ = g.ui.send(Msg::Metrics {
+            density,
+            insets,
+            refresh,
+        });
     }
 }
 

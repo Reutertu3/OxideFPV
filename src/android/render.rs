@@ -20,16 +20,18 @@ pub enum Msg {
     Surface(Option<Window>, Option<std::sync::mpsc::Sender<()>>),
     /// Android MotionEvent action (0 down, 1 up, 2 move, 3 cancel) and position in pixels.
     Touch(i32, f32, f32),
-    /// Display density and the insets of the system bars and the cutout, in pixels.
+    /// Display density, the insets of the system bars and the cutout in pixels, and the refresh rate in Hz.
     Metrics {
         density: f32,
         insets: [f32; 4],
+        refresh: f32,
     },
     Back(std::sync::mpsc::Sender<bool>),
     Wake,
 }
 
-/// Telemetry can arrive at 50 Hz; the interface draws at 30 Hz at most for it.
+/// Telemetry can arrive at 50 Hz; the interface draws at 30 Hz at most for it. Touch input and the animations of
+/// egui (scrolling, fades) draw at the refresh rate of the display: vsync paces them.
 const MIN_FRAME: Duration = Duration::from_millis(33);
 
 struct Gl {
@@ -47,14 +49,20 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, actions: impl Fn(Action)) {
     let mut gl: Option<Gl> = None;
     let mut window: Option<Window> = None;
     let mut events = Vec::new();
-    let (mut density, mut insets) = (2.0f32, [0.0f32; 4]);
+    let (mut density, mut insets, mut refresh) = (2.0f32, [0.0f32; 4], 60.0f32);
+    // The repaint that egui asks for (animation), and a repaint for link values that waits for MIN_FRAME.
     let mut next: Option<Instant> = Some(Instant::now());
+    let mut wake_at: Option<Instant> = None;
     let mut last_paint = Instant::now() - MIN_FRAME;
     let start = Instant::now();
     let mut touching = false;
 
     loop {
-        let timeout = next.map_or(Duration::from_secs(3600), |t| {
+        let due = match (next, wake_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let timeout = due.map_or(Duration::from_secs(3600), |t| {
             t.saturating_duration_since(Instant::now())
         });
         let first = match rx.recv_timeout(timeout) {
@@ -62,7 +70,8 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, actions: impl Fn(Action)) {
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        let mut input = false;
+        let mut input = first.is_none();
+        let mut woke = false;
         let ppp = density * shared.settings().ui_scale;
         for msg in first.into_iter().chain(std::iter::from_fn(|| rx.try_recv().ok())) {
             match msg {
@@ -115,26 +124,42 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, actions: impl Fn(Action)) {
                     }
                     input = true;
                 }
-                Msg::Metrics { density: d, insets: i } => {
+                Msg::Metrics {
+                    density: d,
+                    insets: i,
+                    refresh: r,
+                } => {
                     (density, insets) = (d, i);
+                    if r > 1.0 {
+                        refresh = r;
+                    }
                     input = true;
                 }
                 Msg::Back(reply) => {
                     let _ = reply.send(interface.back());
                     input = true;
                 }
-                Msg::Wake => {}
+                Msg::Wake => woke = true,
             }
         }
         let Some(w) = &window else {
-            next = None;
+            (next, wake_at) = (None, None);
             continue;
         };
-        // A wake from the link waits for the frame rate limit; a touch does not.
-        if !input && last_paint.elapsed() < MIN_FRAME {
-            next = Some(last_paint + MIN_FRAME);
-            continue;
+        // A timer (egui's repaint or a waiting wake) or input draws now. A wake from the link draws at most each
+        // MIN_FRAME; an animation that runs draws anyway, with the new values.
+        let now = Instant::now();
+        let animating = next.is_some_and(|t| t <= now);
+        if !input && !animating {
+            if woke && last_paint.elapsed() < MIN_FRAME {
+                wake_at = Some(last_paint + MIN_FRAME);
+                continue;
+            }
+            if !woke {
+                continue;
+            }
         }
+        wake_at = None;
         if gl.as_ref().is_none_or(|g| g.window.is_none()) {
             match attach(&mut gl, w) {
                 Ok(()) => {}
@@ -162,6 +187,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, actions: impl Fn(Action)) {
                 bottom: insets[3] / ppp,
             })),
             time: Some(start.elapsed().as_secs_f64()),
+            predicted_dt: 1.0 / refresh,
             events: std::mem::take(&mut events),
             focused: true,
             max_texture_side: Some(g.painter.max_texture_side()),
@@ -203,7 +229,8 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, actions: impl Fn(Action)) {
             .viewport_output
             .get(&ViewportId::ROOT)
             .map_or(Duration::MAX, |v| v.repaint_delay);
-        next = (delay < Duration::from_secs(3600)).then(|| Instant::now() + delay.max(Duration::from_millis(8)));
+        // An animation asks for a repaint at once; eglSwapBuffers waits for vsync, so it draws at the display rate.
+        next = (delay < Duration::from_secs(3600)).then(|| Instant::now() + delay);
     }
 }
 
