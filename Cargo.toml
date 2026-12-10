@@ -1,6 +1,6 @@
 [package]
 name = "oxide-fpv"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "Apache-2.0 OR GPL-3.0-only"
 description = "Native Android FPV ground station for OpenIPC cameras (WFB-ng over an RTL8812AU on USB)"

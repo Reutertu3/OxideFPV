@@ -3,6 +3,27 @@
 The release workflow puts the section of a version into its GitHub release. Write a new section before you tag a
 release. The text follows ASD-STE100 (Simplified Technical English).
 
+## [0.1.2] - 2026-12-10
+
+### Settings
+
+- A rail on the left holds Close and the tabs. The panel takes the full height of the screen, and the content of
+  a tab scrolls with all of it (before, the title row and the row of tabs took about a third of the height).
+- Smooth scrolling on 90 Hz and 120 Hz displays: the scroll after the finger lifts was held to 30 frames per
+  second. The app also asks for the highest refresh rate of the display.
+
+### Video
+
+- Picture: Fit (as before), Fill (no black bars; the picture is cut at two edges) or Stretch.
+- Decoder: Automatic (hardware, as before) or Software, for a phone whose hardware decoder fails on a stream.
+- Recording start: Manual or When armed. When armed starts a recording when the flight controller arms and stops
+  it when it disarms.
+- Recording folder: select a folder with the folder picker of Android. Movies/OxideFPV stays the default.
+
+### Build
+
+- The APK is compiled against Android 15 (API 35). The CI runner had a preview platform that 0.1.1 used.
+
 ## [0.1.1] - 2026-12-10
 
 ### Interface
