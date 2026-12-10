@@ -13,7 +13,7 @@ use egui::{
 use crate::app::{Action, Adapter, Shared, Status};
 use crate::mavlink::{Severity, Telemetry};
 use crate::rtp::Codec;
-use crate::settings::{BarMode, BarPosition, CHANNELS, Corner, Scale, Settings, frequency_mhz};
+use crate::settings::{BarMode, BarPosition, CHANNELS, Corner, DecoderChoice, Scale, Settings, frequency_mhz};
 use layout::Edge;
 use theme::{Icon, Look};
 
@@ -666,6 +666,20 @@ fn tab_video(ui: &mut egui::Ui, s: &Status, settings: &mut Settings) {
         ui.label(theme::caption(format!("Last: {last}")));
     }
     theme::section(ui, "Decoder");
+    row(ui, "Decoder", |ui| {
+        theme::segmented(
+            ui,
+            &mut settings.decoder,
+            &[
+                (DecoderChoice::Automatic, "Automatic"),
+                (DecoderChoice::Software, "Software"),
+            ],
+        );
+    });
+    ui.label(theme::caption(
+        "Automatic: the hardware decoder (on Snapdragon the low-latency decoder of Qualcomm). Software: the decoder \
+         of Android, slower and with more power; for a phone whose hardware decoder fails on the stream.",
+    ));
     if let Some(name) = &s.video.decoder {
         ui.label(theme::caption(format!(
             "Decoder {name} ({})",

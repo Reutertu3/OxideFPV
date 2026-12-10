@@ -54,6 +54,16 @@ pub enum Scale {
     Stretch,
 }
 
+/// Which video decoder to use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DecoderChoice {
+    /// The hardware decoder (Qualcomm by name on Snapdragon), else the one that Android selects.
+    #[default]
+    Automatic,
+    /// The software decoder of Android: slower and more power, for a hardware decoder that fails on a stream.
+    Software,
+}
+
 /// Where the mini values (signal, loss, rate, latency) go while the bar is hidden.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Corner {
@@ -82,6 +92,7 @@ pub struct Settings {
     /// Receive RTP on this UDP port too (a camera on the Wi-Fi network of the phone).
     pub udp_port: u16,
     pub scale: Scale,
+    pub decoder: DecoderChoice,
     pub bar_position: BarPosition,
     pub mini_corner: Corner,
     pub bar_mode: BarMode,
@@ -115,6 +126,7 @@ impl Default for Settings {
             show_osd: true,
             udp_port: 5600,
             scale: Scale::Fit,
+            decoder: DecoderChoice::Automatic,
             bar_position: BarPosition::Top,
             mini_corner: Corner::TopLeft,
             bar_mode: BarMode::AutoHide,

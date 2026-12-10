@@ -20,6 +20,7 @@ use super::ffi::*;
 use crate::app::{Shared, VideoSink, lock};
 use crate::h26x::{ParameterSets, is_keyframe, parameter_sets};
 use crate::rtp::Codec;
+use crate::settings::DecoderChoice;
 
 /// Access units between the link and the decoder. More would only add latency.
 const QUEUE: usize = 8;
@@ -133,6 +134,15 @@ impl Decoder {
                 log::warn!("decoder stalled, starting a new one");
                 instance = None;
             }
+            // A new decoder choice applies at the next key frame.
+            if instance
+                .as_ref()
+                .is_some_and(|i| i.choice != self.shared.settings().decoder)
+            {
+                log::info!("decoder choice changed");
+                instance = None;
+                self.shared.request_keyframe();
+            }
             let Some(unit) = unit else { continue };
 
             let (w, h) = {
@@ -189,7 +199,8 @@ impl Decoder {
                     continue;
                 };
                 waiting_logged = false;
-                match Instance::new(unit.codec, params, window, self.shared.clone(), on_size) {
+                let choice = self.shared.settings().decoder;
+                match Instance::new(unit.codec, choice, params, window, self.shared.clone(), on_size) {
                     Ok(i) => instance = Some(i),
                     Err(e) => {
                         log::error!("decoder: {e}");
@@ -233,6 +244,7 @@ unsafe impl Sync for Codec_ {}
 /// One configured, started MediaCodec and its output thread. Drop stops both.
 struct Instance {
     codec: Codec,
+    choice: DecoderChoice,
     params: ParameterSets,
     handle: Arc<Codec_>,
     stop: Arc<AtomicBool>,
@@ -344,6 +356,7 @@ fn is_hardware(name: &str) -> bool {
 impl Instance {
     fn new(
         codec: Codec,
+        choice: DecoderChoice,
         params: ParameterSets,
         window: Arc<Window>,
         shared: Arc<Shared>,
@@ -356,13 +369,16 @@ impl Instance {
         // Snapdragon: the hardware decoders of Qualcomm by name, the low-latency variant first (newer SoCs have
         // it), then Codec2 and OMX. Other systems and a failed configure fall back to the decoder that Android
         // selects for the type, which is the hardware decoder when the device has one.
-        let names: &[&str] = match codec {
-            Codec::H264 => &[
+        let names: &[&str] = match (choice, codec) {
+            // The software decoders of Android, Codec2 and OMX.
+            (DecoderChoice::Software, Codec::H264) => &["c2.android.avc.decoder", "OMX.google.h264.decoder"],
+            (DecoderChoice::Software, Codec::H265) => &["c2.android.hevc.decoder", "OMX.google.hevc.decoder"],
+            (DecoderChoice::Automatic, Codec::H264) => &[
                 "c2.qti.avc.decoder.low_latency",
                 "c2.qti.avc.decoder",
                 "OMX.qcom.video.decoder.avc",
             ],
-            Codec::H265 => &[
+            (DecoderChoice::Automatic, Codec::H265) => &[
                 "c2.qti.hevc.decoder.low_latency",
                 "c2.qti.hevc.decoder",
                 "OMX.qcom.video.decoder.hevc",
@@ -406,6 +422,7 @@ impl Instance {
         };
         Ok(Self {
             codec,
+            choice,
             params,
             handle,
             stop,
