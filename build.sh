@@ -31,7 +31,9 @@ done
 SDK=${ANDROID_HOME:-$HOME/Android/Sdk}
 NDK=${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* | sort -V | tail -1)}
 BUILD_TOOLS=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
-PLATFORM=$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)
+# The platform of the target SDK: a newer one can be a preview (CI runners have them).
+PLATFORM=$SDK/platforms/android-${ANDROID_PLATFORM:-35}
+[ -d "$PLATFORM" ] || { echo "Android platform $PLATFORM is missing (sdkmanager \"platforms;android-35\")" >&2; exit 1; }
 ANDROID_JAR=$PLATFORM/android.jar
 if [ -z "${JAVA_HOME:-}" ]; then
     JAVA_HOME=$(ls -d "$HOME"/.local/opt/jdk-17* 2>/dev/null | sort -V | tail -1 || true)
