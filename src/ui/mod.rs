@@ -202,16 +202,10 @@ impl Interface {
             ctx.request_repaint_after(d);
         }
 
-        let top = scr
-            .bars
-            .iter()
-            .find(|(e, _)| *e == Edge::Top)
-            .map_or(safe.top(), |(_, r)| r.bottom())
-            + theme::EDGE;
         if !playing && !self.settings_open {
             self.waiting(ctx, scr.video_area.center(), &status, &settings, &mut actions);
         }
-        if self.settings_open && self.settings(ctx, shared, &status, &mut settings, top, &mut actions) {
+        if self.settings_open && self.settings(ctx, shared, &status, &mut settings, &mut actions) {
             shared.set_settings(settings);
             actions.push(Action::SettingsChanged);
         }
@@ -459,55 +453,63 @@ impl Interface {
     }
 
     /// The settings panel. Returns true when a setting changed.
+    ///
+    /// Landscape phones have little height: the panel takes the full height, and the close button and the tabs are
+    /// a rail on the left, so the content of a tab has the full height of the panel to scroll.
     fn settings(
         &mut self,
         ctx: &egui::Context,
         shared: &Shared,
         s: &Status,
         settings: &mut Settings,
-        top: f32,
         actions: &mut Vec<Action>,
     ) -> bool {
-        let screen = ctx.content_rect();
+        let safe = ctx.content_rect();
         let mut changed = false;
-        let width = theme::SETTINGS_WIDTH.min(screen.width() - 2.0 * theme::EDGE);
-        let height = screen.bottom() - theme::EDGE - top;
+        let width = theme::SETTINGS_WIDTH.min(safe.width() - 2.0 * theme::EDGE);
+        let height = safe.height() - 2.0 * theme::EDGE;
+        let margin = theme::SPACE_3;
         egui::Area::new(Id::unique("settings"))
             .order(Order::Foreground)
-            .fixed_pos(pos2(screen.center().x - width / 2.0, top))
+            .fixed_pos(pos2(safe.center().x - width / 2.0, safe.top() + theme::EDGE))
             .show(ctx, |ui| {
-                theme::panel().show(ui, |ui| {
-                    let inner_w = width - 2.0 * theme::SPACE_4;
-                    ui.set_width(inner_w);
-                    ui.horizontal(|ui| {
-                        theme::title(ui, "Settings");
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if theme::icon_button(ui, Icon::Close, "Close", None).clicked() {
-                                self.settings_open = false;
-                            }
+                theme::panel()
+                    .inner_margin(egui::Margin::same(margin as i8))
+                    .show(ui, |ui| {
+                        let inner = vec2(width - 2.0 * margin, height - 2.0 * margin);
+                        ui.set_min_size(inner);
+                        ui.set_max_size(inner);
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(theme::RAIL_WIDTH);
+                                ui.spacing_mut().item_spacing.y = theme::SPACE_1;
+                                if theme::icon_button(ui, Icon::Close, "Close", None).clicked() {
+                                    self.settings_open = false;
+                                }
+                                ui.add_space(theme::SPACE_2);
+                                for (tab, label) in TABS {
+                                    if theme::nav_button(ui, self.tab == tab, label, theme::RAIL_WIDTH).clicked() {
+                                        self.tab = tab;
+                                    }
+                                }
+                            });
+                            let x = ui.cursor().left() + theme::SPACE_1;
+                            let top = ui.min_rect().top();
+                            ui.painter()
+                                .vline(x, top..=top + inner.y, Stroke::new(1.0, theme::hairline()));
+                            ui.add_space(theme::SPACE_4);
+                            let content_w = ui.available_width();
+                            egui::ScrollArea::vertical()
+                                .id_salt(("tab", self.tab as u8))
+                                .max_height(inner.y)
+                                .show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(content_w - theme::SPACE_2);
+                                        changed |= settings_content(ui, self.tab, shared, s, settings, actions);
+                                    });
+                                });
                         });
                     });
-                    // The tabs stay at the top; only the content of a tab scrolls. On a narrow screen the row of
-                    // tabs scrolls sideways.
-                    egui::ScrollArea::horizontal().id_salt("tabs").show(ui, |ui| {
-                        theme::segmented(ui, &mut self.tab, &TABS);
-                    });
-                    ui.add_space(theme::SPACE_1);
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .id_salt(("tab", self.tab as u8))
-                        .max_height(
-                            height
-                                - 2.0 * theme::SPACE_4
-                                - theme::ICON_BUTTON
-                                - theme::CONTROL_HEIGHT
-                                - 4.0 * theme::SPACE_2,
-                        )
-                        .show(ui, |ui| {
-                            ui.set_width(inner_w);
-                            changed |= settings_content(ui, self.tab, shared, s, settings, actions);
-                        });
-                });
             });
         changed
     }

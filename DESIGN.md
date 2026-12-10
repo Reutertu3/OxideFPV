@@ -58,9 +58,12 @@ New tokens:
   right), at the margin of the OSD blocks. In a bottom corner the OSD block of that corner goes up above them.
 - **Waiting card**: centred, maximum 440 wide, when there is no video. Title, cause, the action (USB access), the
   UDP addresses of the phone, the channel and the key.
-- **Settings panel**: `SETTINGS_WIDTH`, centred below the bar. A row of tabs (segmented buttons) stays at the top:
-  Link, Video, Display, Alarms, Uplink, About. Only the content of the tab scrolls. On a narrow screen the row of
-  tabs scrolls sideways. The panel keeps the last tab while the app runs.
+- **Settings panel**: `SETTINGS_WIDTH` 680 (less on a narrow screen), the full height of the safe area less `EDGE`,
+  over the bar. Landscape phones have little height, so there is no title row: a rail on the left (`RAIL_WIDTH`
+  112) holds Close at the top (the place of the Android back arrow) and the tabs below it: Link, Video, Display,
+  Alarms, Uplink, About (`theme::nav_button`: no frame, `command_fill` when selected). A hairline separates the
+  rail from the content, which scrolls with the full height of the panel. The panel keeps the last tab while the
+  app runs. A tap outside the panel and Back close it.
 - **OSD**: centre mark and horizon (4 points per degree of pitch, ±30°), mode and arm state centred below the bar,
   battery at the bottom left, position values at the bottom right, messages at the bottom centre for 10 s.
 

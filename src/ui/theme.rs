@@ -171,13 +171,15 @@ pub const CONTROL_HEIGHT: f32 = 40.0;
 pub const CHIP_HEIGHT: f32 = 22.0;
 /// Touch: a square button with a drawn symbol, 40 × 40 (OGC: 24).
 pub const ICON_BUTTON: f32 = 40.0;
-/// The settings panel.
-pub const SETTINGS_WIDTH: f32 = 560.0;
+/// The settings panel: the rail of tabs and the content beside it.
+pub const SETTINGS_WIDTH: f32 = 680.0;
+/// The rail of the settings panel: the close button and the tabs, one above the other.
+pub const RAIL_WIDTH: f32 = 112.0;
 /// The OSD text: white with a black edge on the video, in all themes.
 pub const OSD_TEXT: f32 = 16.0;
 pub const OSD_BIG: f32 = 20.0;
 /// The tap area for a touch: the settings column of labels.
-pub const LABEL_COLUMN: f32 = 140.0;
+pub const LABEL_COLUMN: f32 = 128.0;
 
 const BOLD: &str = "bold";
 
@@ -466,6 +468,23 @@ pub fn readout_parts(ui: &mut egui::Ui, caption_text: &str, parts: &[(&str, Colo
         );
     }
     ui.add(egui::Label::new(job).extend());
+}
+
+/// An entry of a navigation rail: full width, no frame, `command_fill` when selected.
+pub fn nav_button(ui: &mut egui::Ui, selected: bool, label: &str, width: f32) -> egui::Response {
+    let text = if selected {
+        RichText::new(label).color(on_command())
+    } else {
+        RichText::new(label)
+    };
+    let mut button = egui::Button::new(text).min_size(Vec2::new(width, CONTROL_HEIGHT));
+    // Without a fill and a frame, but with the padding of a button, so all labels align.
+    button = if selected {
+        button.fill(command_fill())
+    } else {
+        button.fill(Color32::TRANSPARENT).stroke(Stroke::NONE)
+    };
+    ui.add(button)
 }
 
 /// A row of options of which one is selected (theme, channel width).
