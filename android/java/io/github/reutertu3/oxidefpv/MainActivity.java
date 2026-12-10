@@ -23,6 +23,7 @@ import android.os.Environment;
 import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.view.Display;
 import android.view.DisplayCutout;
@@ -52,6 +53,7 @@ import java.io.OutputStream;
 public final class MainActivity extends Activity {
     private static final String USB_PERMISSION = "io.github.reutertu3.oxidefpv.USB_PERMISSION";
     private static final int PICK_KEY = 1;
+    private static final int PICK_FOLDER = 2;
     private static final int REALTEK = 0x0bda;
 
     /** The USB IDs of the RTL8812AU adapters that the driver operates (rtl8812au::IDS). */
@@ -410,10 +412,44 @@ public final class MainActivity extends Activity {
         }
     }
 
+    // Recording folder: a document tree that the app keeps access to.
+
+    void pickRecordFolder() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(i, PICK_FOLDER);
+        } catch (Exception e) {
+            toast("No folder picker on this device.");
+        }
+    }
+
+    private void folderPicked(Uri tree) {
+        try {
+            getContentResolver().takePersistableUriPermission(tree,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (SecurityException e) {
+            toast("No permanent access to that folder.");
+            return;
+        }
+        // "primary:DCIM/FPV" -> "DCIM/FPV"; the root of a volume has no path.
+        String id = DocumentsContract.getTreeDocumentId(tree);
+        int colon = id.indexOf(':');
+        String name = colon >= 0 ? id.substring(colon + 1) : id;
+        if (name.isEmpty()) name = colon >= 0 ? id.substring(0, colon) + " (root)" : "Selected folder";
+        Native.setRecordFolder(tree.toString(), name);
+        toast("Recordings go to " + name + ".");
+    }
+
     @Override
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_FOLDER && result == RESULT_OK && data != null && data.getData() != null) {
+            folderPicked(data.getData());
+            return;
+        }
         if (request != PICK_KEY || result != RESULT_OK || data == null || data.getData() == null) return;
         try (InputStream in = getContentResolver().openInputStream(data.getData())) {
             if (in == null) return;
@@ -430,11 +466,41 @@ public final class MainActivity extends Activity {
 
     // Recordings: from the app directory to the shared Movies/OxideFPV collection.
 
-    void publishRecording(String path) {
+    /** Copies a recording into the selected folder. Returns false when the folder is gone or not writable. */
+    private boolean copyToFolder(File file, String folder) {
+        ContentResolver resolver = getContentResolver();
+        Uri doc = null;
+        try {
+            Uri tree = Uri.parse(folder);
+            Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+            doc = DocumentsContract.createDocument(resolver, parent, "video/mp4", file.getName());
+            if (doc == null) return false;
+            try (InputStream in = new FileInputStream(file); OutputStream out = resolver.openOutputStream(doc)) {
+                byte[] buf = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            file.delete();
+            return true;
+        } catch (Exception e) {
+            if (doc != null) {
+                try {
+                    DocumentsContract.deleteDocument(resolver, doc);
+                } catch (Exception ignored) {
+                    // The partial file stays; the recording is still in the app folder.
+                }
+            }
+            return false;
+        }
+    }
+
+    void publishRecording(String path, String folder) {
         new Thread(() -> {
             File file = new File(path);
             String text;
-            if (Build.VERSION.SDK_INT >= 29) {
+            if (!folder.isEmpty() && copyToFolder(file, folder)) {
+                text = "Recording saved to the selected folder.";
+            } else if (Build.VERSION.SDK_INT >= 29) {
                 ContentResolver resolver = getContentResolver();
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Video.Media.DISPLAY_NAME, file.getName());

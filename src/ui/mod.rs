@@ -27,6 +27,9 @@ const ANTENNA_IMBALANCE: i8 = 10;
 
 pub struct Interface {
     alarms: crate::alarm::Monitor,
+    /// The arm state of the last frame, and a recording that "when armed" started.
+    was_armed: bool,
+    auto_recording: bool,
     settings_open: bool,
     tab: Tab,
     bar_until: Option<Instant>,
@@ -40,6 +43,8 @@ impl Default for Interface {
     fn default() -> Self {
         Self {
             alarms: crate::alarm::Monitor::default(),
+            was_armed: false,
+            auto_recording: false,
             settings_open: false,
             tab: Tab::default(),
             bar_until: Some(Instant::now() + BAR_TIME),
@@ -74,6 +79,22 @@ impl Interface {
         let status = shared.status().clone();
         let now = Instant::now();
         let playing = status.video.last_frame.is_some_and(|t| now - t < PLAYING);
+        // Recording when armed. A recording that the pilot stopped by hand stays stopped until the next arming.
+        let armed = status.telemetry.armed == Some(true);
+        if settings.record_when_armed && armed != self.was_armed {
+            if armed && status.recording.is_none() {
+                actions.push(Action::ToggleRecording);
+                self.auto_recording = true;
+            } else if !armed && self.auto_recording && status.recording.is_some() {
+                actions.push(Action::ToggleRecording);
+                self.auto_recording = false;
+            }
+        }
+        if status.recording.is_none() && !armed {
+            self.auto_recording = false;
+        }
+        self.was_armed = armed;
+
         let (full, safe) = (ctx.viewport_rect(), ctx.content_rect());
         let auto = settings.bar_mode == BarMode::AutoHide;
         let bar_visible = !auto || !playing || self.settings_open || self.bar_until.is_some_and(|t| now < t);
@@ -567,7 +588,7 @@ fn settings_content(
     let before = settings.clone();
     match tab {
         Tab::Link => tab_link(ui, shared, s, settings, actions),
-        Tab::Video => tab_video(ui, s, settings),
+        Tab::Video => tab_video(ui, s, settings, actions),
         Tab::Display => tab_display(ui, settings),
         Tab::Alarms => tab_alarms(ui, settings),
         Tab::Uplink => tab_uplink(ui, s, settings),
@@ -635,7 +656,7 @@ fn tab_link(ui: &mut egui::Ui, shared: &Shared, s: &Status, settings: &mut Setti
     }
 }
 
-fn tab_video(ui: &mut egui::Ui, s: &Status, settings: &mut Settings) {
+fn tab_video(ui: &mut egui::Ui, s: &Status, settings: &mut Settings, actions: &mut Vec<Action>) {
     row(ui, "Picture", |ui| {
         theme::segmented(
             ui,
@@ -658,14 +679,45 @@ fn tab_video(ui: &mut egui::Ui, s: &Status, settings: &mut Settings) {
         "Show picture: the damaged pictures until the next key frame (smears, but motion). Freeze: the last good \
          picture until the next key frame. A short key frame interval on the camera shortens both.",
     ));
+
     theme::section(ui, "Recording");
+    row(ui, "Start", |ui| {
+        theme::segmented(
+            ui,
+            &mut settings.record_when_armed,
+            &[(false, "Manual"), (true, "When armed")],
+        );
+    });
     ui.label(theme::caption(
-        "The record button saves the received video, without a new encode, to Movies/OxideFPV.",
+        "When armed: the recording starts when the flight controller arms and stops when it disarms (MAVLink \
+         telemetry). The record button works in both modes.",
+    ));
+    row(ui, "Folder", |ui| {
+        let name = if settings.record_folder.is_empty() {
+            "Movies/OxideFPV"
+        } else {
+            settings.record_folder_name.as_str()
+        };
+        ui.add(egui::Label::new(name).wrap());
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(theme::LABEL_COLUMN + theme::SPACE_2);
+        if ui.button("Select folder…").clicked() {
+            actions.push(Action::PickRecordFolder);
+        }
+        if !settings.record_folder.is_empty() && ui.button("Movies/OxideFPV").clicked() {
+            settings.record_folder.clear();
+            settings.record_folder_name.clear();
+        }
+    });
+    ui.label(theme::caption(
+        "An MP4 file of the received stream, without a new encode, for each recording.",
     ));
     if let Some(last) = &s.last_recording {
         ui.label(theme::caption(format!("Last: {last}")));
     }
-    theme::section(ui, "Decoder");
+
+    theme::section(ui, "Decoding");
     row(ui, "Decoder", |ui| {
         theme::segmented(
             ui,

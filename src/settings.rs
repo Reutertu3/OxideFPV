@@ -93,6 +93,12 @@ pub struct Settings {
     pub udp_port: u16,
     pub scale: Scale,
     pub decoder: DecoderChoice,
+    /// Start a recording when the flight controller arms, stop it when it disarms.
+    pub record_when_armed: bool,
+    /// The folder for recordings (a document tree URI of Android); empty: Movies/OxideFPV.
+    pub record_folder: String,
+    /// The name of that folder for the interface.
+    pub record_folder_name: String,
     pub bar_position: BarPosition,
     pub mini_corner: Corner,
     pub bar_mode: BarMode,
@@ -127,6 +133,9 @@ impl Default for Settings {
             udp_port: 5600,
             scale: Scale::Fit,
             decoder: DecoderChoice::Automatic,
+            record_when_armed: false,
+            record_folder: String::new(),
+            record_folder_name: String::new(),
             bar_position: BarPosition::Top,
             mini_corner: Corner::TopLeft,
             bar_mode: BarMode::AutoHide,

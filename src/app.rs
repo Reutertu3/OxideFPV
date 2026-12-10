@@ -89,6 +89,8 @@ pub struct Status {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     PickKey,
+    /// Ask the user for a folder for the recordings.
+    PickRecordFolder,
     UseDefaultKey,
     ToggleRecording,
     /// Ask again for the USB permission of a connected adapter.

@@ -63,14 +63,17 @@ fn on_recording_saved(path: String) {
     let Ok(mut env) = g.vm.attach_current_thread_permanently() else {
         return;
     };
-    let Ok(s) = env.new_string(&path) else { return };
+    let folder = g.shared.settings().record_folder;
+    let (Ok(s), Ok(f)) = (env.new_string(&path), env.new_string(&folder)) else {
+        return;
+    };
     let class: &JClass = g.class.as_obj().into();
     if env
         .call_static_method(
             class,
             "onRecordingSaved",
-            "(Ljava/lang/String;)V",
-            &[JValue::Object(&s)],
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Object(&s), JValue::Object(&f)],
         )
         .is_err()
     {
@@ -82,6 +85,7 @@ fn do_action(a: Action) {
     let Some(g) = global() else { return };
     match a {
         Action::PickKey => call_java("pickKey", "()V", &[]),
+        Action::PickRecordFolder => call_java("pickRecordFolder", "()V", &[]),
         Action::RequestUsb => call_java("requestUsb", "()V", &[]),
         Action::UseDefaultKey => {
             g.shared.use_default_key();
@@ -317,6 +321,25 @@ pub extern "system" fn Java_io_github_reutertu3_oxidefpv_Native_thermal(_: JNIEn
     if let Some(g) = global() {
         log::info!("thermal status {status}");
         g.shared.update(|s| s.thermal = status);
+    }
+}
+
+/// The folder that the user selected for recordings: a document tree URI and its name.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_reutertu3_oxidefpv_Native_setRecordFolder(
+    mut env: JNIEnv,
+    _: JClass,
+    uri: JString,
+    name: JString,
+) {
+    let (uri, name) = (string(&mut env, &uri), string(&mut env, &name));
+    if let Some(g) = global() {
+        log::info!("recording folder {name}");
+        let mut s = g.shared.settings();
+        s.record_folder = uri;
+        s.record_folder_name = name;
+        g.shared.set_settings(s);
+        g.shared.wake();
     }
 }
 

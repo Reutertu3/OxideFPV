@@ -32,6 +32,8 @@ final class Native {
 
     static native void usbClosed();
 
+    static native void setRecordFolder(String uri, String name);
+
     /** PowerManager.THERMAL_STATUS_*. */
     static native void thermal(int status);
 
@@ -59,9 +61,15 @@ final class Native {
         if (a != null) a.runOnUiThread(a::fitVideo);
     }
 
-    static void onRecordingSaved(String path) {
+    /** folder: a document tree URI that the user selected, or empty for Movies/OxideFPV. */
+    static void onRecordingSaved(String path, String folder) {
         MainActivity a = activity.get();
-        if (a != null) a.publishRecording(path);
+        if (a != null) a.publishRecording(path, folder);
+    }
+
+    static void pickRecordFolder() {
+        MainActivity a = activity.get();
+        if (a != null) a.runOnUiThread(a::pickRecordFolder);
     }
 
     static void pickKey() {
