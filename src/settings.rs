@@ -42,6 +42,18 @@ pub enum BarMode {
     Beside,
 }
 
+/// How the picture fills its area.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scale {
+    /// The whole picture, black bars where the aspect ratios differ.
+    #[default]
+    Fit,
+    /// The whole area, the picture cut at two edges.
+    Fill,
+    /// The whole area and the whole picture, out of proportion.
+    Stretch,
+}
+
 /// Where the mini values (signal, loss, rate, latency) go while the bar is hidden.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Corner {
@@ -69,6 +81,7 @@ pub struct Settings {
     pub show_osd: bool,
     /// Receive RTP on this UDP port too (a camera on the Wi-Fi network of the phone).
     pub udp_port: u16,
+    pub scale: Scale,
     pub bar_position: BarPosition,
     pub mini_corner: Corner,
     pub bar_mode: BarMode,
@@ -101,6 +114,7 @@ impl Default for Settings {
             show_stats: true,
             show_osd: true,
             udp_port: 5600,
+            scale: Scale::Fit,
             bar_position: BarPosition::Top,
             mini_corner: Corner::TopLeft,
             bar_mode: BarMode::AutoHide,

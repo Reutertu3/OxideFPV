@@ -3,7 +3,7 @@
 use egui::{Rect, pos2};
 
 use super::theme;
-use crate::settings::{BarMode, BarPosition};
+use crate::settings::{BarMode, BarPosition, Scale};
 
 /// A side bar is at least this wide; it fills the black area beside a narrower picture when that is wider.
 pub const SIDE_BAR_MIN: f32 = 104.0;
@@ -29,7 +29,15 @@ pub struct Screen {
 }
 
 /// `full`: the whole surface; `safe`: without the cutout. `aspect`: width ÷ height of the video.
-pub fn layout(full: Rect, safe: Rect, position: BarPosition, mode: BarMode, visible: bool, aspect: f32) -> Screen {
+pub fn layout(
+    full: Rect,
+    safe: Rect,
+    position: BarPosition,
+    mode: BarMode,
+    visible: bool,
+    aspect: f32,
+    scale: Scale,
+) -> Screen {
     let aspect = if aspect.is_finite() && aspect > 0.1 {
         aspect
     } else {
@@ -79,7 +87,11 @@ pub fn layout(full: Rect, safe: Rect, position: BarPosition, mode: BarMode, visi
     } else {
         full
     };
-    let picture = fit(video_area, aspect);
+    let picture = match scale {
+        Scale::Fit => fit(video_area, aspect),
+        Scale::Fill => fill(video_area, aspect),
+        Scale::Stretch => video_area,
+    };
     let mut osd = without_bars(safe).shrink(theme::EDGE);
     if mode == BarMode::Beside {
         osd = osd.intersect(picture.shrink(theme::SPACE_2));
@@ -102,6 +114,16 @@ pub fn fit(area: Rect, aspect: f32) -> Rect {
     Rect::from_center_size(area.center(), egui::vec2(w, h))
 }
 
+/// The smallest rectangle of `aspect` that covers `area`, centred: the picture is cut at two edges.
+pub fn fill(area: Rect, aspect: f32) -> Rect {
+    let (w, h) = if area.width() / area.height() > aspect {
+        (area.width(), area.width() / aspect)
+    } else {
+        (area.height() * aspect, area.height())
+    };
+    Rect::from_center_size(area.center(), egui::vec2(w, h))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,7 +138,15 @@ mod tests {
     #[test]
     fn auto_hide_hidden_has_no_bars_and_the_full_video() {
         let (full, safe) = phone();
-        let s = layout(full, safe, BarPosition::Top, BarMode::AutoHide, false, 16.0 / 9.0);
+        let s = layout(
+            full,
+            safe,
+            BarPosition::Top,
+            BarMode::AutoHide,
+            false,
+            16.0 / 9.0,
+            Scale::Fit,
+        );
         assert!(s.bars.is_empty());
         assert_eq!(s.video_area, full);
         assert!((s.picture.height() - 411.0).abs() < 0.01);
@@ -125,7 +155,15 @@ mod tests {
     #[test]
     fn top_bar_beside_moves_the_video_down() {
         let (full, safe) = phone();
-        let s = layout(full, safe, BarPosition::Top, BarMode::Beside, false, 16.0 / 9.0);
+        let s = layout(
+            full,
+            safe,
+            BarPosition::Top,
+            BarMode::Beside,
+            false,
+            16.0 / 9.0,
+            Scale::Fit,
+        );
         assert_eq!(
             s.bars,
             vec![(Edge::Top, Rect::from_min_max(pos2(0.0, 0.0), pos2(914.0, 48.0)))]
@@ -138,7 +176,15 @@ mod tests {
     #[test]
     fn side_bars_use_the_black_areas_and_keep_out_of_the_cutout() {
         let (full, safe) = phone();
-        let s = layout(full, safe, BarPosition::Both, BarMode::Beside, true, 16.0 / 9.0);
+        let s = layout(
+            full,
+            safe,
+            BarPosition::Both,
+            BarMode::Beside,
+            true,
+            16.0 / 9.0,
+            Scale::Fit,
+        );
         let (left, right) = (s.bars[0].1, s.bars[1].1);
         // Left: the cutout (49) and the minimum width; right: the minimum width.
         assert_eq!(left.width(), 49.0 + SIDE_BAR_MIN);
@@ -149,10 +195,45 @@ mod tests {
     }
 
     #[test]
+    fn fill_covers_the_area_and_cuts_the_picture() {
+        let (full, safe) = phone();
+        let s = layout(
+            full,
+            safe,
+            BarPosition::Top,
+            BarMode::AutoHide,
+            false,
+            16.0 / 9.0,
+            Scale::Fill,
+        );
+        assert!((s.picture.width() - 914.0).abs() < 0.01);
+        assert!(s.picture.height() > 411.0);
+        assert_eq!(s.picture.center(), full.center());
+        let s = layout(
+            full,
+            safe,
+            BarPosition::Top,
+            BarMode::AutoHide,
+            false,
+            16.0 / 9.0,
+            Scale::Stretch,
+        );
+        assert_eq!(s.picture, full);
+    }
+
+    #[test]
     fn a_wide_black_area_is_filled_by_the_bar() {
         // A 4:3 picture on a wide screen: the black areas are wider than the minimum.
         let (full, safe) = phone();
-        let s = layout(full, safe, BarPosition::Right, BarMode::Always, true, 4.0 / 3.0);
+        let s = layout(
+            full,
+            safe,
+            BarPosition::Right,
+            BarMode::Always,
+            true,
+            4.0 / 3.0,
+            Scale::Fit,
+        );
         let free = 914.0 - 411.0 * 4.0 / 3.0;
         assert!((s.bars[0].1.width() - free).abs() < 0.01);
         // Over the video: the video keeps the full screen, the OSD keeps out of the bar.

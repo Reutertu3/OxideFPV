@@ -89,10 +89,16 @@ fn do_action(a: Action) {
         }
         Action::ToggleRecording => g.decoder.toggle_recording(),
         Action::SettingsChanged => {}
-        Action::VideoArea([l, t, r, b]) => call_java(
+        Action::VideoArea([l, t, r, b], scale) => call_java(
             "setVideoArea",
-            "(IIII)V",
-            &[JValue::Int(l), JValue::Int(t), JValue::Int(r), JValue::Int(b)],
+            "(IIIII)V",
+            &[
+                JValue::Int(l),
+                JValue::Int(t),
+                JValue::Int(r),
+                JValue::Int(b),
+                JValue::Int(i32::from(scale)),
+            ],
         ),
         Action::Alarm { sound, vibrate } => {
             log::info!("alarm (sound {sound}, vibration {vibrate})");

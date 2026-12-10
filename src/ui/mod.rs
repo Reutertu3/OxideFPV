@@ -13,7 +13,7 @@ use egui::{
 use crate::app::{Action, Adapter, Shared, Status};
 use crate::mavlink::{Severity, Telemetry};
 use crate::rtp::Codec;
-use crate::settings::{BarMode, BarPosition, CHANNELS, Corner, Settings, frequency_mhz};
+use crate::settings::{BarMode, BarPosition, CHANNELS, Corner, Scale, Settings, frequency_mhz};
 use layout::Edge;
 use theme::{Icon, Look};
 
@@ -32,7 +32,7 @@ pub struct Interface {
     bar_until: Option<Instant>,
     look: Option<Look>,
     /// The video area that Java has, in pixels.
-    video_area: Option<[i32; 4]>,
+    video_area: Option<([i32; 4], u8)>,
     addresses: (Instant, Vec<String>),
 }
 
@@ -89,15 +89,17 @@ impl Interface {
             settings.bar_mode,
             bar_visible,
             aspect,
+            settings.scale,
         );
 
         // The video surface fits into its area (Java places it); in pixels.
         let ppp = ctx.pixels_per_point();
         let a = scr.video_area;
         let area = [a.left(), a.top(), a.right(), a.bottom()].map(|v| (v * ppp).round() as i32);
-        if self.video_area != Some(area) {
-            self.video_area = Some(area);
-            actions.push(Action::VideoArea(area));
+        let scale = settings.scale as u8;
+        if self.video_area != Some((area, scale)) {
+            self.video_area = Some((area, scale));
+            actions.push(Action::VideoArea(area, scale));
         }
 
         // A tap on the video shows or hides a bar that hides itself, and closes the settings.
@@ -634,6 +636,17 @@ fn tab_link(ui: &mut egui::Ui, shared: &Shared, s: &Status, settings: &mut Setti
 }
 
 fn tab_video(ui: &mut egui::Ui, s: &Status, settings: &mut Settings) {
+    row(ui, "Picture", |ui| {
+        theme::segmented(
+            ui,
+            &mut settings.scale,
+            &[(Scale::Fit, "Fit"), (Scale::Fill, "Fill"), (Scale::Stretch, "Stretch")],
+        );
+    });
+    ui.label(theme::caption(
+        "Fit: the whole picture, with black bars beside it. Fill: no black bars, the picture is cut at two edges. \
+         Stretch: no black bars and the whole picture, out of proportion.",
+    ));
     row(ui, "Lost packets", |ui| {
         theme::segmented(
             ui,

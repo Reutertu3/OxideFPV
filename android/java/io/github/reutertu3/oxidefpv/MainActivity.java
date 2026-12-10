@@ -301,7 +301,8 @@ public final class MainActivity extends Activity {
         fitVideo();
     }
 
-    /** Fits the video into the area that the interface gives (Native.videoArea), else into the whole screen. */
+    /** Fits, fills or stretches the video to the area that the interface gives (Native.videoArea), else to the whole
+     * screen. */
     void fitVideo() {
         View parent = (View) video.getParent();
         int pw = parent.getWidth(), ph = parent.getHeight();
@@ -315,7 +316,11 @@ public final class MainActivity extends Activity {
             ah = Math.min(ph, a[3]) - top;
         }
         int w = aw, h = (int) ((long) aw * videoHeight / videoWidth);
-        if (h > ah) {
+        int scale = Native.videoScale;
+        if (scale == 2) {
+            h = ah;
+        } else if ((scale == 1) != (h > ah)) {
+            // Fit: the picture inside the area. Fill: the area inside the picture (Android cuts the surface).
             h = ah;
             w = (int) ((long) ah * videoWidth / videoHeight);
         }

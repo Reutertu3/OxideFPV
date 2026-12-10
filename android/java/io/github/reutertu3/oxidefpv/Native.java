@@ -49,9 +49,12 @@ final class Native {
 
     /** The area for the video in pixels (left, top, right, bottom): bars beside the video take the rest. */
     static volatile int[] videoArea;
+    /** 0 fit, 1 fill (cut at two edges), 2 stretch. */
+    static volatile int videoScale;
 
-    static void setVideoArea(int left, int top, int right, int bottom) {
+    static void setVideoArea(int left, int top, int right, int bottom, int scale) {
         videoArea = new int[] {left, top, right, bottom};
+        videoScale = scale;
         MainActivity a = activity.get();
         if (a != null) a.runOnUiThread(a::fitVideo);
     }

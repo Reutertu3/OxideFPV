@@ -94,8 +94,8 @@ pub enum Action {
     /// Ask again for the USB permission of a connected adapter.
     RequestUsb,
     SettingsChanged,
-    /// The area for the video surface, in pixels: left, top, right, bottom.
-    VideoArea([i32; 4]),
+    /// The area for the video surface, in pixels (left, top, right, bottom), and the `Scale` as a number.
+    VideoArea([i32; 4], u8),
     /// Sound and/or vibrate for a link alarm.
     Alarm {
         sound: bool,
